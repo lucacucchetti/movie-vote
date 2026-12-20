@@ -17,5 +17,5 @@ PR #1 passed GitHub CI, merged and deployed. Live two-tab create/join/vote/resul
 Usage reporting and alternative-provider follow-up:
 
 - 13 frontend tests, seven builder tests and three reporting tests passed. New coverage includes UK/Argentina/US normalization, subscription-only/expiry rules, regional merges, budget enforcement, preservation of published data on failure, event status/bot/date filtering and missing-log disclosure.
-- Movie of the Night integration is prepared but requires a free-account key and real-catalog validation before switching the live provider. No ads were enabled.
-- The private CloudFront v2 collector was configured with seven selected fields and 14-day retention. No publishing role was created. End-to-end event delivery is checked separately from this source validation.
+- Movie of the Night real-key validation passed on the free plan: 317 films (UK 220, Argentina 205, US 219) using 49 requests. All 24 country/service/collection combinations passed the frontend parser and filter checks. No ads were enabled.
+- The private CloudFront v2 collector was configured with seven selected fields and 14-day retention. No publishing role was created. Delivered records contained exactly the seven selected fields. The live two-tab smoke test produced two visit events, one created room, one guest join, one started/completed round and one match, with no connection failure. This establishes the collection/reporting path, not public usage. Self-test times are excluded from subsequent reports.

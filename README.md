@@ -24,7 +24,7 @@ cd catalogue-builder
 node buildCatalogue.js --output ../multiplayer-session-app/public/catalogue.json
 ```
 
-The Watchmode builder checks plan coverage and remaining quota and considers up to 160 films. The alternative Movie of the Night adapter combines popular/recent discoveries for UK, Argentina and US, interleaves service rankings and caps each refresh at 60 requests and local usage at 600 requests per rolling 32 days. Set `CATALOGUE_PROVIDER=movieofthenight` and `STREAMING_AVAILABILITY_API_KEY` to use it. Each room has at most 50 films. Both builders validate the full catalog before replacing the output. Only supported base subscriptions are included, not rentals, purchases or extra channel subscriptions. The current key enables UK/US data but not Argentina. The UI represents unavailable countries explicitly instead of substituting another country's catalog.
+The Watchmode builder checks plan coverage and remaining quota and considers up to 160 films. The alternative Movie of the Night adapter combines popular/recent discoveries for UK, Argentina and US, interleaves service rankings and caps each refresh at 60 requests and local usage at 600 requests per rolling 32 days. Set `CATALOGUE_PROVIDER=movieofthenight` and `STREAMING_AVAILABILITY_API_KEY` to use it. Each room has at most 50 films. Both builders validate the full catalog before replacing the output. Only supported base subscriptions are included, not rentals, purchases or extra channel subscriptions. The maintained deployment uses Movie of the Night for UK, Argentina and US availability. The older Watchmode adapter remains available for existing keys. The UI represents unavailable countries explicitly instead of substituting another country's catalog.
 
 ## Check and publish
 
@@ -50,7 +50,7 @@ A weekly local task can run:
 SITE_BUCKET=your-site-bucket DISTRIBUTION_ID=your-distribution bash scripts/refresh-local.sh
 ```
 
-This only publishes the catalog and skips if a successful refresh ran in the previous six days. It requires this computer and its scheduler to be available. Failed validation leaves the live catalog unchanged. Watchmode catalogs older than 30 days are rejected by the app; failed scheduled runs therefore need attention.
+This only publishes the catalog and skips if a successful refresh ran in the previous six days. It requires this computer and its scheduler to be available. Failed validation leaves the live catalog unchanged. Catalogs older than 30 days are rejected by the app; failed scheduled runs therefore need attention.
 
 ## Privacy and usage
 
