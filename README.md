@@ -17,20 +17,21 @@ npm run dev --prefix multiplayer-session-app
 
 The demo catalog contains fictional films and does not require an API key. It is intentionally rejected by the deployment script. Generated catalogs and credentials are ignored by Git.
 
-To fetch real metadata, copy `catalogue-builder/.env.example` to `catalogue-builder/.env` and add your Watchmode key locally. Then:
+To fetch real metadata, copy `catalogue-builder/.env.example` to `catalogue-builder/.env` and add your chosen provider key locally. Keep API keys out of frontend environment variables. Then:
 
 ```sh
 cd catalogue-builder
 node buildCatalogue.js --output ../multiplayer-session-app/public/catalogue.json
 ```
 
-The builder checks plan coverage and remaining quota, combines popular/recent picks across services, and validates availability before replacing the output. It considers up to 160 films; each room has at most 50. Only supported base subscriptions are included, not rentals, purchases or extra channel subscriptions. The current key enables UK/US data but not Argentina. The UI represents unavailable countries explicitly instead of substituting another country's catalog.
+The Watchmode builder checks plan coverage and remaining quota and considers up to 160 films. The alternative Movie of the Night adapter combines popular/recent discoveries for UK, Argentina and US, interleaves service rankings and caps each refresh at 60 requests and local usage at 600 requests per rolling 32 days. Set `CATALOGUE_PROVIDER=movieofthenight` and `STREAMING_AVAILABILITY_API_KEY` to use it. Each room has at most 50 films. Both builders validate the full catalog before replacing the output. Only supported base subscriptions are included, not rentals, purchases or extra channel subscriptions. The current key enables UK/US data but not Argentina. The UI represents unavailable countries explicitly instead of substituting another country's catalog.
 
 ## Check and publish
 
 ```sh
 npm test --prefix multiplayer-session-app
 node --test catalogue-builder/*.test.js
+python3 -m unittest discover -s scripts -p 'test_*.py'
 python3 scripts/check-public-source.py
 npm run build --prefix multiplayer-session-app
 ```
@@ -55,7 +56,7 @@ This only publishes the catalog and skips if a successful refresh ran in the pre
 
 Room state lives in browser memory. The host receives votes and shares results with participants. Invitation codes use URL fragments, which are not sent in ordinary HTTP requests. Codes are invitations, not authenticated access control; share them with your intended group.
 
-Hosting, PeerJS services and poster hosts receive network traffic. App usage events are implemented but **disabled by default**. They contain fixed event names, with no names, codes, film choices or visitor IDs, honor Do Not Track and support opting out. Enabling them requires a collector and matching privacy disclosure. See [hosting and telemetry](infra/README.md).
+Hosting, PeerJS services and poster hosts receive network traffic. App usage events are implemented but **disabled by default**. They contain fixed event names, with no names, codes, film choices or visitor IDs, honor Do Not Track and support opting out. The maintained deployment enables them with a private, 14-day CloudFront log collector and a weekly aggregate usage report. IPs, queries, referrers and cookies are excluded from that collector; ordinary request logging remains independent of the event opt-out. Fork/local builds require their own collector and matching disclosure before enabling events. See [hosting and telemetry](infra/README.md).
 
 ## Data and project direction
 

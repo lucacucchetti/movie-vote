@@ -1,17 +1,26 @@
 # Hosting and operations
 
-Movie Vote remains a static S3 website behind CloudFront. There is no application backend or database. PeerJS provides signaling; WebRTC carries room messages directly or through a relay when required.
+Movie Vote is a static S3 website behind CloudFront. PeerJS provides signaling; WebRTC carries room messages. There is no application server or room database.
 
-The catalog builder and `scripts/deploy.sh` use the AWS credentials already available on the machine. No GitHub publishing role, GitHub API-key secret, Lambda or new AWS grants are required. GitHub Actions only runs source checks and tests.
+Publishing uses the AWS credentials already on the maintainer's machine. No GitHub publishing role or API-key secret is required. GitHub Actions only runs source checks and tests. A local weekly task runs `scripts/refresh-local.sh` using Node 22 and the ignored `catalogue-builder/.env`; the Mac and scheduler must be available. Failed refreshes leave the published catalog intact. A scheduled Lambda remains an option if unattended reliability becomes necessary.
 
-A local weekly task can run `scripts/refresh-local.sh`. It requires Node 22, the AWS CLI, existing publishing credentials and an ignored `catalogue-builder/.env`. The script validates the complete catalog before updating S3; failed refreshes leave the published file intact. The Mac and scheduler must be available. A scheduled Lambda can run the same builder later if unattended reliability becomes important.
+## Private activity reporting
 
-## Telemetry decision
+CloudFront standard logging v2 delivers selected fields to a private S3 bucket in London. This collector was configured on 20 December 2026, separately from the abandoned GitHub publishing-role proposal. No IAM role was created. S3 blocks public access, encrypts objects and expires them after 14 days. Logging/storage use existing usage-billed AWS services; they are not covered by the movie API's free allowance.
 
-Event instrumentation exists but is disabled unless the app is built with `VITE_USAGE_COUNTS=true`. No new logging infrastructure has been enabled. Do not enable the flag until a collection destination and accurate privacy disclosure are in place.
+Selected fields: date, time, HTTP method, URL path, status, user-agent and edge result. IP addresses, queries, referrers and cookies are excluded. Browser strings and arbitrary request paths can nevertheless contain personal information. Do not make raw logs public.
 
-A possible minimal collector is CloudFront standard logging v2 to a private S3 bucket. App events use fixed paths such as `/_events/room-created`, without room codes, names or movie choices. A useful weekly report would show page requests, created/joined rooms, started/completed rounds and rooms finding at least one unanimous film. Counts are events, not unique people. Bots may execute JavaScript, and opt-outs/blockers reduce counts.
+Production app events are enabled with the local build flag `VITE_USAGE_COUNTS=true`. Fixed paths such as `/_events/room-created` contain no names, room codes, votes or visitor identifiers. Browser Do Not Track and the usage-count opt-out disable app events; ordinary access logging remains independent. The app discloses both. Default/fork builds have events disabled.
 
-`scripts/traffic-report.py` summarizes downloaded JSON logs with those fields. It is prepared code, not an active analytics service. To avoid an unused log archive, enable collection only together with a recurring report. Proposed fields: date, time, HTTP method, URL path, status, user-agent and edge result. Exclude IP, query, referrer and cookie fields; expire private logs after 14 days. Browser strings and arbitrary request paths can still contain personal data. AWS storage/delivery is usage-billed.
+The weekly local task generates aggregate JSON and Markdown reports in ignored `.private/`, then gives the owner a short usage summary. The report shows visits, created/joined rooms, started/completed rounds and rounds finding a unanimous match. It excludes recognizable bot user-agents, failed requests and requests outside the reporting window. These are events, not unique humans; JavaScript bots and self-tests can count, and opt-outs/blockers undercount. Logs are delayed and best effort. No historical human-use estimate is possible before collection began.
 
-The initial combined logging/OIDC request was rejected by automatic approval review. Following the owner's preference, the publishing-role proposal was removed and logging remains unconfigured. No access grants were applied.
+```sh
+python3 -m venv .private/ops-venv
+.private/ops-venv/bin/pip install -r infra/requirements.txt
+.private/ops-venv/bin/python scripts/traffic-report.py \
+  --bucket YOUR_PRIVATE_LOG_BUCKET --days 7 --output .private/usage-report.json
+```
+
+Use `--since ISO_TIMESTAMP` to exclude the release smoke-test period. A zero-byte AWS delivery-check marker is not counted as a delivered log. Missing logs are reported as missing evidence, not zero visitors. Raw logs are streamed without local copies; reports contain only fixed-route and event aggregates. A 100 MB compressed-data limit and 5,000-file limit prevent unexpectedly large reports.
+
+`infra/configure-telemetry.py --account ACCOUNT --distribution DISTRIBUTION` prints a plan. Adding `--apply` creates/updates the private bucket and delivery configuration using existing credentials. It deliberately requires a recent SDK for selective log fields. Do not run it from recurring refreshes. To stop collection, remove the CloudWatch Logs delivery in us-east-1 and deploy with the event flag disabled; retained logs expire automatically.

@@ -239,10 +239,22 @@ if (
   const output =
     outputIndex >= 0 ? process.argv[outputIndex + 1] : "catalogue.json";
   if (!output) throw new Error("Missing --output path");
-  buildCatalogue({ apiKey: process.env.WATCHMODE_API_KEY, output }).catch(
-    (e) => {
-      console.error(e.message);
-      process.exitCode = 1;
-    },
-  );
+  const provider = process.env.CATALOGUE_PROVIDER ?? "watchmode";
+  const build = async () => {
+    if (provider === "watchmode")
+      return buildCatalogue({ apiKey: process.env.WATCHMODE_API_KEY, output });
+    if (provider === "movieofthenight") {
+      const { buildStreamingCatalogue } =
+        await import("./buildStreamingCatalogue.js");
+      return buildStreamingCatalogue({
+        apiKey: process.env.STREAMING_AVAILABILITY_API_KEY,
+        output,
+      });
+    }
+    throw new Error("Unknown CATALOGUE_PROVIDER");
+  };
+  build().catch((e) => {
+    console.error(e.message);
+    process.exitCode = 1;
+  });
 }

@@ -3,8 +3,8 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 : "${SITE_BUCKET:?Set SITE_BUCKET}" "${DISTRIBUTION_ID:?Set DISTRIBUTION_ID}"
 # Keep the credential in an ignored local file, never a URL or command-line argument.
-if [[ ! -f catalogue-builder/.env && -z "${WATCHMODE_API_KEY:-}" ]]; then
-  echo 'Configure catalogue-builder/.env with WATCHMODE_API_KEY first.' >&2
+if [[ ! -f catalogue-builder/.env && -z "${WATCHMODE_API_KEY:-}${STREAMING_AVAILABILITY_API_KEY:-}" ]]; then
+  echo 'Configure catalogue-builder/.env with the catalog provider and its API key first.' >&2
   exit 1
 fi
 lock=.private/refresh.lock

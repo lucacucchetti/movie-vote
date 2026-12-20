@@ -33,8 +33,13 @@ export default function App() {
   useEffect(() => {
     if (s.phase !== "setup" && s.phase !== "ended") return;
     const readInvitation = () => {
-      const code = cleanCode(new URLSearchParams(window.location.hash.slice(1)).get("join") ?? "");
-      if (code) { actions.reset(); setInitialCode(code); }
+      const code = cleanCode(
+        new URLSearchParams(window.location.hash.slice(1)).get("join") ?? "",
+      );
+      if (code) {
+        actions.reset();
+        setInitialCode(code);
+      }
     };
     window.addEventListener("hashchange", readInvitation);
     return () => window.removeEventListener("hashchange", readInvitation);
@@ -404,11 +409,34 @@ export default function App() {
       <footer className="footer">
         <p>Made for a good night in.</p>
         <p className="credits">
-          Movie data from{" "}
-          <a href="https://www.watchmode.com" target="_blank" rel="noreferrer">
-            Watchmode
-          </a>
-          . Posters via TMDB.
+          {(s.catalogueProvider ?? catalogue?.provider) ===
+          "movieofthenight" ? (
+            <>
+              Streaming availability metadata and images are provided by{" "}
+              <a
+                href="https://www.movieofthenight.com/about/api"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Streaming Availability API by Movie of the Night
+              </a>
+              .
+            </>
+          ) : (s.catalogueProvider ?? catalogue?.provider) === "demo" ? (
+            "Fictional demonstration catalog."
+          ) : (
+            <>
+              Movie data from{" "}
+              <a
+                href="https://www.watchmode.com"
+                target="_blank"
+                rel="noreferrer"
+              >
+                Watchmode
+              </a>
+              . Posters via TMDB.
+            </>
+          )}
         </p>
         <details className="privacy">
           <summary>Privacy & usage</summary>
@@ -422,8 +450,7 @@ export default function App() {
               <p>
                 We count visits, rooms and completed rounds to improve Movie
                 Vote. Events contain no names, room codes, movie choices or
-                visitor IDs. Site access logging may also record requests
-                independently of this setting.
+                visitor IDs.
               </p>
               <label className="usage-toggle">
                 <input
@@ -446,6 +473,14 @@ export default function App() {
             </>
           ) : (
             <p>App usage counting is currently disabled.</p>
+          )}
+          {usageConfigured && (
+            <p>
+              Private access logs retain request time, path, browser user-agent
+              and response details for 14 days. IP addresses, query strings,
+              referrers and cookies are excluded. Access logging records
+              ordinary page requests independently of the usage-count setting.
+            </p>
           )}
           <p>
             Hosting, PeerJS connection services and poster providers receive the
