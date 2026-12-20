@@ -1,782 +1,566 @@
 import Peer, { DataConnection } from "peerjs";
 import {
+  Catalogue,
   MovieSummary,
   Participant,
-  Role,
+  RoomOptions,
   SessionEvent,
-  SessionPhase,
   SessionState,
   VoteChoice,
   VoteSummary,
 } from "../../types";
-import { getPosterUrl } from "../../utils/media";
+import {
+  isMovie,
+  isRoomOptions,
+  selectMovies,
+  shuffleDeck,
+} from "../catalogue";
+import { track } from "../analytics";
 
-const DEFAULT_CATALOGUE_URL = "./catalogue.json";
-const HOST_DEFAULT_SESSION_SECONDS = 60;
-const MIN_SESSION_SECONDS = 10;
-const MAX_SESSION_SECONDS = 600;
-const POSTER_PREFETCH_LIMIT = 50;
-
-const PEER_CONFIG = {
-  secure: true,
-  debug: 2 as const,
-};
-
-type SessionListener = (event: SessionEvent) => void;
-
-type HostIncomingMessage =
-  | { type: "join"; name?: string; peerId?: string }
-  | { type: "vote"; movieId: string; choice: VoteChoice; voterId: string };
-
-type GuestIncomingMessage =
-  | { type: "participants"; participants: Participant[] }
-  | { type: "session-config"; durationSeconds: number }
-  | { type: "session-started"; startedAt: number; endsAt: number; durationSeconds: number }
-  | { type: "session-ended"; startedAt: number | null; endedAt: number; participants: Participant[]; scoreboard: VoteSummary[] }
-  | { type: "session-locked"; phase: "active" | "ended" };
-
-interface InternalVoteRecord {
-  movie: MovieSummary;
-  votes: Record<string, VoteChoice>;
-}
-
-function clampDuration(value: number): number {
-  if (!Number.isFinite(value)) {
-    return HOST_DEFAULT_SESSION_SECONDS;
-  }
-  return Math.max(MIN_SESSION_SECONDS, Math.min(MAX_SESSION_SECONDS, Math.round(value)));
-}
-
-async function fetchCatalogue(url: string): Promise<MovieSummary[]> {
-  // The catalogue is updated independently from the hashed application bundle.
-  // Always revalidate it so an older browser cache cannot outlive a catalogue release.
-  const response = await fetch(url, { cache: "no-store" });
-  if (!response.ok) {
-    throw new Error(`Catalogue fetch failed with status ${response.status}`);
-  }
-  const data = (await response.json()) as MovieSummary[];
-  return Array.isArray(data) ? data : [];
-}
-
-function cloneVoteSummary(summary: VoteSummary): VoteSummary {
-  return {
-    movie: { ...summary.movie },
-    yes: summary.yes,
-    no: summary.no,
-    votes: { ...summary.votes },
-    unanimous: summary.unanimous,
-    yesVoters: [...summary.yesVoters],
-  };
-}
-
-function cloneState(state: SessionState): SessionState {
-  return {
-    ...state,
-    participants: [...state.participants],
-    catalogue: state.catalogue.map((item) => ({ ...item })),
-    scoreboard: state.scoreboard.map((entry) => cloneVoteSummary(entry)),
-  };
+const PROTOCOL = 2;
+const PREFIX = "movie-vote-v2-";
+const MAX_PLAYERS = 12;
+const cleanName = (value: unknown) =>
+  typeof value === "string" ? value.trim().slice(0, 40) : "";
+export const cleanCode = (value: string) =>
+  value
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]/g, "")
+    .slice(0, 30);
+const duration = (value: number) =>
+  Math.max(30, Math.min(600, Number.isFinite(value) ? Math.round(value) : 120));
+const initial = (): SessionState => ({
+  role: null,
+  phase: "setup",
+  busy: false,
+  sessionCode: "",
+  durationSeconds: 120,
+  participants: [],
+  hostName: "",
+  selfId: "",
+  sessionStartedAt: null,
+  sessionEndsAt: null,
+  sessionEndedAt: null,
+  catalogue: [],
+  scoreboard: [],
+  options: null,
+  catalogueVersion: "",
+});
+const participant = (
+  id: string,
+  name: string,
+  role: "host" | "guest",
+): Participant => ({
+  id,
+  name,
+  role,
+  connected: true,
+  ready: role === "host",
+  done: false,
+});
+function isParticipant(p: unknown): p is Participant {
+  if (!p || typeof p !== "object") return false;
+  const v = p as Participant;
+  return (
+    typeof v.id === "string" &&
+    typeof v.name === "string" &&
+    v.name.length <= 40 &&
+    ["host", "guest"].includes(v.role) &&
+    typeof v.connected === "boolean" &&
+    typeof v.ready === "boolean" &&
+    typeof v.done === "boolean"
+  );
 }
 
 export class SessionManager {
-  private state: SessionState = {
-    role: null,
-    phase: "setup",
-    sessionCode: "",
-    durationSeconds: HOST_DEFAULT_SESSION_SECONDS,
-    participants: [],
-    hostName: "",
-    selfId: "",
-    sessionStartedAt: null,
-    sessionEndsAt: null,
-    sessionEndedAt: null,
-    catalogue: [],
-    scoreboard: [],
-  };
-
+  private state = initial();
   private alert: string | null = null;
-
-  private listeners = new Set<SessionListener>();
-
+  private listeners = new Set<(event: SessionEvent) => void>();
   private peer: Peer | null = null;
-  private connections: DataConnection[] = [];
+  private connections = new Map<string, DataConnection>();
   private hostConnection: DataConnection | null = null;
-  private sessionTimer: number | null = null;
-  private teardownTimer: number | null = null;
+  private votes = new Map<string, Map<string, VoteChoice>>();
+  private timer: ReturnType<typeof setTimeout> | null = null;
+  private connectTimer: ReturnType<typeof setTimeout> | null = null;
+  private teardownTimer: ReturnType<typeof setTimeout> | null = null;
+  private pendingResults = new Set<string>();
 
-  private participantsMap = new Map<string, Participant>();
-  private scoreboardMap = new Map<string, InternalVoteRecord>();
-  private catalogueCache: MovieSummary[] = [];
-  private catalogueMap = new Map<string, MovieSummary>();
-  private cataloguePromise: Promise<MovieSummary[]> | null = null;
-
-  private sessionPhaseRef: SessionPhase = "setup";
-  private sessionEndsAtRef: number | null = null;
-  private sessionStartedAtRef: number | null = null;
-
-  subscribe(listener: SessionListener): () => void {
+  subscribe(listener: (event: SessionEvent) => void) {
     this.listeners.add(listener);
-    listener({ type: "state", state: cloneState(this.state) });
+    listener({ type: "state", state: this.getState() });
     listener({ type: "alert", message: this.alert });
     return () => {
       this.listeners.delete(listener);
     };
   }
-
-  getState(): SessionState {
-    return cloneState(this.state);
+  getState = () => structuredClone(this.state);
+  getAlert = () => this.alert;
+  private update(patch: Partial<SessionState>) {
+    this.state = { ...this.state, ...patch };
+    this.emit();
   }
-
-  getAlert(): string | null {
-    return this.alert;
+  private emit() {
+    this.listeners.forEach((l) => l({ type: "state", state: this.getState() }));
   }
-
-  hostCreateLobby = async (name: string, durationSeconds: number): Promise<void> => {
-    if (this.peer) {
-      return;
-    }
-    console.log("[session] hostCreateLobby invoked", { name, durationSeconds });
-    this.resetInternalState();
-    this.setAlert("Creating session…");
-
-    const catalogue = await this.ensureCatalogueLoaded();
-    console.log("[session] catalogue ready", { items: catalogue.length });
-    if (!catalogue.length) {
-      this.setAlert("Unable to load catalogue. Check that catalogue.json is deployed.");
-    }
-
-    const code = this.generateSessionCode();
-    console.log("[session] creating host peer", { code, durationSeconds: clampDuration(durationSeconds) });
-    const peer = new Peer(code, PEER_CONFIG);
-    this.peer = peer;
-
-    peer.on("open", (id) => {
-      console.log("[session] host peer open", { id });
-      this.setAlert(null);
-      this.sessionPhaseRef = "lobby";
-      this.state = {
-        ...this.state,
-        role: "host",
-        phase: "lobby",
-        sessionCode: code,
-        durationSeconds: clampDuration(durationSeconds),
-        selfId: id,
-        sessionStartedAt: null,
-        sessionEndedAt: null,
-        sessionEndsAt: null,
-        catalogue: catalogue.map((item) => ({ ...item })),
-        scoreboard: [],
-      };
-      this.participantsMap = new Map([[id, { id, name, role: "host" }]]);
-      this.syncParticipants();
-      this.emitState();
-    });
-
-    peer.on("connection", (conn) => {
-      console.log("[session] host received connection", { peer: conn.peer });
-      if (this.sessionPhaseRef === "active" || this.sessionPhaseRef === "ended") {
-        conn.on("open", () => {
-          conn.send({ type: "session-locked", phase: this.sessionPhaseRef as "active" | "ended" });
-          conn.close();
-        });
-        return;
-      }
-
-      this.connections.push(conn);
-
-      conn.on("data", (payload: unknown) => {
-        console.debug("[session] host received data", { from: conn.peer, payload });
-        this.handleHostMessage(conn, payload as HostIncomingMessage);
-      });
-
-      conn.on("close", () => {
-        console.log("[session] host connection closed", { peer: conn.peer });
-        this.connections = this.connections.filter((entry) => entry !== conn);
-        this.removeParticipant(conn.peer);
-      });
-
-      conn.on("error", (err) => {
-        console.error("[session] host connection error", { peer: conn.peer, error: err });
-        this.setAlert("A guest connection encountered an issue.");
-      });
-    });
-
-    peer.on("disconnected", () => {
-      console.warn("[session] host peer disconnected");
-    });
-
-    peer.on("close", () => {
-      console.warn("[session] host peer closed");
-    });
-
-    peer.on("error", (error) => {
-      console.error("Peer error while hosting:", error);
-      this.setAlert("Unable to start the session. Please try again.");
-      this.resetInternalState(true);
-    });
-  };
-
-  guestJoin = async (name: string, code: string): Promise<void> => {
-    if (this.peer) {
-      return;
-    }
-    console.log("[session] guestJoin invoked", { name, code });
-    this.resetInternalState();
-    this.setAlert("Connecting to host…");
-
-    await this.ensureCatalogueLoaded();
-    console.log("[session] catalogue ready for guest");
-
-    const peer = new Peer(PEER_CONFIG);
-    this.peer = peer;
-
-    peer.on("open", (id) => {
-      console.log("[session] guest peer open", { id, hostCode: code });
-      const connection = peer.connect(code, { reliable: true });
-      this.hostConnection = connection;
-
-      connection.on("open", () => {
-        console.log("[session] guest connected to host", { host: code });
-        this.setAlert(null);
-        this.sessionPhaseRef = "lobby";
-        this.updateState({
-          role: "guest",
-          phase: "lobby",
-          sessionCode: code,
-          selfId: id,
-        });
-        connection.send({
-          type: "join",
-          name,
-          peerId: id,
-        });
-      });
-
-      connection.on("data", (payload: unknown) => {
-        console.debug("[session] guest received data", { payload });
-        this.handleGuestMessage(payload as GuestIncomingMessage);
-      });
-
-      connection.on("close", () => {
-        if (this.sessionPhaseRef === "ended") {
-          return;
-        }
-
-        this.setAlert("Lost connection to the host before the session finished.");
-        this.resetInternalState(true);
-      });
-
-      connection.on("error", (err) => {
-        console.error("[session] guest connection error", { error: err });
-        this.setAlert("We lost connection to the host.");
-      });
-    });
-
-    peer.on("disconnected", () => {
-      console.warn("[session] guest peer disconnected");
-    });
-
-    peer.on("close", () => {
-      console.warn("[session] guest peer closed");
-    });
-
-    peer.on("error", (error) => {
-      console.error("Peer error while joining:", error);
-      this.setAlert("Unable to connect. Double-check the session code.");
-      this.resetInternalState(true);
-    });
-  };
-
-  hostBeginSession = (): void => {
-    if (this.sessionPhaseRef !== "lobby" || this.state.role !== "host") {
-      return;
-    }
-
-    const durationSeconds = clampDuration(this.state.durationSeconds);
-    const startedAt = Date.now();
-    const endsAt = startedAt + durationSeconds * 1000;
-
-    this.sessionPhaseRef = "active";
-    this.sessionStartedAtRef = startedAt;
-    this.sessionEndsAtRef = endsAt;
-    this.sessionTimer && window.clearTimeout(this.sessionTimer);
-    this.sessionTimer = window.setTimeout(() => {
-      this.hostEndSession();
-    }, durationSeconds * 1000);
-
-    this.updateState({
-      phase: "active",
-      sessionStartedAt: startedAt,
-      sessionEndsAt: endsAt,
-      sessionEndedAt: null,
-    });
-    this.updateScoreboardState();
-    this.broadcastParticipants();
-    this.broadcastToConnections({
-      type: "session-config",
-      durationSeconds,
-    });
-    this.broadcastToConnections({
-      type: "session-started",
-      startedAt,
-      endsAt,
-      durationSeconds,
-    });
-  };
-
-  hostEndSession = (): void => {
-    if (this.state.role !== "host") {
-      return;
-    }
-    if (this.sessionPhaseRef === "ended" || this.sessionPhaseRef === "setup") {
-      return;
-    }
-
-    const endedAt = Date.now();
-    const startedAt = this.sessionStartedAtRef ?? endedAt;
-
-    this.sessionPhaseRef = "ended";
-    this.sessionTimer && window.clearTimeout(this.sessionTimer);
-    this.sessionTimer = null;
-    this.sessionEndsAtRef = null;
-
-    this.updateScoreboardState();
-
-    const payloadScoreboard = this.state.scoreboard.map((entry) => cloneVoteSummary(entry));
-    const participantSnapshot = this.getParticipantsSnapshot();
-
-    this.broadcastToConnections({
-      type: "session-ended",
-      startedAt,
-      endedAt,
-      participants: participantSnapshot,
-      scoreboard: payloadScoreboard,
-    });
-
-    this.updateState({
-      phase: "ended",
-      sessionEndedAt: endedAt,
-      sessionStartedAt: startedAt,
-      sessionEndsAt: null,
-      scoreboard: payloadScoreboard,
-    });
-
-    this.clearTeardownTimer();
-    this.teardownTimer = window.setTimeout(() => {
-      this.teardownTimer = null;
-      this.teardownPeer(true);
-    }, 2000);
-  };
-
-  submitVote = (movie: MovieSummary, choice: VoteChoice): void => {
-    if (!movie || !movie.id) {
-      return;
-    }
-    if (!this.state.selfId) {
-      return;
-    }
-
-    const movieId = String(movie.id);
-    this.catalogueMap.set(movieId, movie);
-
-    if (this.state.role === "host") {
-      this.recordVote(this.state.selfId, movieId, choice);
-      return;
-    }
-
-    if (!this.hostConnection || !this.hostConnection.open) {
-      return;
-    }
-
-    this.hostConnection.send({
-      type: "vote",
-      movieId,
-      choice,
-      voterId: this.state.selfId,
-    });
-  };
-
-  reset = (message?: string): void => {
-    this.resetInternalState();
-    if (message) {
-      this.setAlert(message);
-    } else {
-      this.setAlert(null);
-    }
-  };
-
-  private handleHostMessage(conn: DataConnection, message: HostIncomingMessage) {
-    if (!message || typeof message !== "object") {
-      return;
-    }
-
-    if (message.type === "join") {
-      if (this.sessionPhaseRef === "active" || this.sessionPhaseRef === "ended") {
-        if (conn.open) {
-          conn.send({ type: "session-locked", phase: this.sessionPhaseRef as "active" | "ended" });
-        }
-        conn.close();
-        return;
-      }
-
-      const peerId = message.peerId || conn.peer;
-      const name = (message.name || "Guest").trim() || "Guest";
-      this.participantsMap.set(peerId, { id: peerId, name, role: "guest" });
-      this.syncParticipants();
-      this.broadcastParticipants();
-      if (conn.open) {
-        conn.send({
-          type: "session-config",
-          durationSeconds: this.state.durationSeconds,
-        });
-      }
-      return;
-    }
-
-    if (message.type === "vote") {
-      if (!message.movieId || (message.choice !== "yes" && message.choice !== "no")) {
-        return;
-      }
-      const voterId = message.voterId || conn.peer;
-      this.recordVote(voterId, message.movieId, message.choice);
-    }
-  }
-
-  private handleGuestMessage(message: GuestIncomingMessage) {
-    if (!message || typeof message !== "object") {
-      return;
-    }
-
-    if (message.type === "participants") {
-      this.participantsMap = new Map(message.participants.map((participant) => [participant.id, participant]));
-      this.syncParticipants();
-      return;
-    }
-
-    if (message.type === "session-config") {
-      this.updateState({ durationSeconds: clampDuration(message.durationSeconds) });
-      return;
-    }
-
-    if (message.type === "session-started") {
-      this.sessionPhaseRef = "active";
-      this.sessionStartedAtRef = message.startedAt;
-      this.sessionEndsAtRef = message.endsAt;
-      this.updateState({
-        phase: "active",
-        sessionStartedAt: message.startedAt,
-        sessionEndsAt: message.endsAt,
-        sessionEndedAt: null,
-        durationSeconds: clampDuration(message.durationSeconds),
-      });
-      return;
-    }
-
-    if (message.type === "session-ended") {
-      this.sessionPhaseRef = "ended";
-      this.sessionEndsAtRef = null;
-      this.sessionTimer && window.clearTimeout(this.sessionTimer);
-      this.sessionTimer = null;
-      this.participantsMap = new Map(message.participants.map((participant) => [participant.id, participant]));
-      this.updateState({
-        phase: "ended",
-        sessionStartedAt: message.startedAt ?? null,
-        sessionEndedAt: message.endedAt,
-        sessionEndsAt: null,
-        participants: this.getParticipantsSnapshot(),
-        scoreboard: message.scoreboard.map((item) => cloneVoteSummary(item)),
-      });
-      this.teardownPeer(true);
-      return;
-    }
-
-    if (message.type === "session-locked") {
-      this.setAlert("That session has already started or finished.");
-      this.resetInternalState(true);
-    }
-  }
-
-  private recordVote(voterId: string, rawMovieId: string, choice: VoteChoice) {
-    const movieId = String(rawMovieId);
-    const movie =
-      this.catalogueMap.get(movieId) ||
-      this.state.catalogue.find((item) => String(item.id) === movieId) || {
-        id: movieId,
-        title: movieId,
-      };
-    this.catalogueMap.set(movieId, movie);
-
-    const record =
-      this.scoreboardMap.get(movieId) ||
-      (() => {
-        const entry: InternalVoteRecord = {
-          movie,
-          votes: {},
-        };
-        this.scoreboardMap.set(movieId, entry);
-        return entry;
-      })();
-
-    record.votes[voterId] = choice;
-    this.updateScoreboardState();
-  }
-
-  private updateScoreboardState() {
-    const participantCount = this.state.participants.length || this.participantsMap.size;
-    const participantNameLookup = new Map<string, string>();
-    this.participantsMap.forEach((participant, id) => {
-      participantNameLookup.set(id, participant.name);
-    });
-
-    const scoreboard: VoteSummary[] = Array.from(this.scoreboardMap.values()).map((entry) => {
-      const votes = entry.votes;
-      let yes = 0;
-      let no = 0;
-      const yesVoters: string[] = [];
-
-      Object.entries(votes).forEach(([id, choice]) => {
-        if (choice === "yes") {
-          yes += 1;
-          yesVoters.push(participantNameLookup.get(id) ?? `Player ${id.slice(0, 6)}`);
-        } else if (choice === "no") {
-          no += 1;
-        }
-      });
-
-      const totalVotes = yes + no;
-      const unanimous = yes > 0 && totalVotes === participantCount && yes === participantCount;
-
-      return {
-        movie: { ...entry.movie },
-        yes,
-        no,
-        votes: { ...votes },
-        unanimous,
-        yesVoters,
-      };
-    });
-
-    scoreboard.sort((a, b) => {
-      if (b.yes !== a.yes) return b.yes - a.yes;
-      if (a.no !== b.no) return a.no - b.no;
-      return a.movie.title.localeCompare(b.movie.title);
-    });
-
-    this.updateState({ scoreboard });
-  }
-
-  private broadcastParticipants() {
-    const participants = this.getParticipantsSnapshot();
-    this.broadcastToConnections({
-      type: "participants",
-      participants,
-    });
-  }
-
-  private broadcastToConnections(payload: unknown) {
-    this.connections.forEach((conn) => {
-      if (conn.open) {
-        conn.send(payload);
-      }
-    });
-  }
-
-  private async ensureCatalogueLoaded(): Promise<MovieSummary[]> {
-    if (this.catalogueCache.length) {
-      console.debug("[session] catalogue from cache", { items: this.catalogueCache.length });
-      return this.catalogueCache;
-    }
-
-    if (!this.cataloguePromise) {
-      console.log("[session] fetching catalogue", { url: DEFAULT_CATALOGUE_URL });
-      this.cataloguePromise = fetchCatalogue(DEFAULT_CATALOGUE_URL)
-        .then((items) => {
-          this.catalogueCache = items;
-          this.catalogueMap = new Map(items.map((item) => [String(item.id ?? item.title), item]));
-          this.prefetchPosters(items);
-          this.updateState({ catalogue: items.map((item) => ({ ...item })) });
-          return items;
-        })
-        .catch((error) => {
-          console.error("Catalogue load failed:", error);
-          this.setAlert("Unable to load catalogue. Ensure catalogue.json is available.");
-          this.catalogueCache = [];
-          this.catalogueMap.clear();
-          this.updateState({ catalogue: [] });
-          return [];
-        })
-        .finally(() => {
-          this.cataloguePromise = null;
-        });
-    }
-
-    return this.cataloguePromise;
-  }
-
-  private prefetchPosters(items: MovieSummary[]) {
-    if (typeof window === "undefined" || typeof Image === "undefined") {
-      return;
-    }
-
-    const seen = new Set<string>();
-    items.slice(0, POSTER_PREFETCH_LIMIT).forEach((item) => {
-      const url = getPosterUrl(item);
-      if (!url || seen.has(url)) {
-        return;
-      }
-      seen.add(url);
-      const img = new Image();
-      img.decoding = "async";
-      img.src = url;
-    });
-  }
-
-  private syncParticipants() {
-    const snapshot = this.getParticipantsSnapshot();
-    const hostEntry = snapshot.find((participant) => participant.role === "host");
-    this.updateState({
-      participants: snapshot,
-      hostName: hostEntry?.name ?? "",
-    });
-    this.updateScoreboardState();
-  }
-
-  private getParticipantsSnapshot(): Participant[] {
-    return Array.from(this.participantsMap.values()).sort((a, b) => {
-      if (a.role === "host" && b.role !== "host") return -1;
-      if (b.role === "host" && a.role !== "host") return 1;
-      return a.name.localeCompare(b.name);
-    });
-  }
-
-  private removeParticipant(peerId: string) {
-    if (this.sessionPhaseRef === "ended") {
-      return;
-    }
-    if (this.participantsMap.delete(peerId)) {
-      this.syncParticipants();
-      this.updateScoreboardState();
-    }
-  }
-
-  private resetInternalState(skipEmit = false) {
-    this.clearTeardownTimer();
-    this.teardownPeer();
-    this.scoreboardMap.clear();
-    this.participantsMap.clear();
-    this.sessionPhaseRef = "setup";
-    this.sessionStartedAtRef = null;
-    this.sessionEndsAtRef = null;
-
-    this.state = {
-      role: null,
-      phase: "setup",
-      sessionCode: "",
-      durationSeconds: HOST_DEFAULT_SESSION_SECONDS,
-      participants: [],
-      hostName: "",
-      selfId: "",
-      sessionStartedAt: null,
-      sessionEndsAt: null,
-      sessionEndedAt: null,
-      catalogue: this.catalogueCache.map((item) => ({ ...item })),
-      scoreboard: [],
-    };
-
-    if (!skipEmit) {
-      this.emitState();
-    }
-  }
-
-  private teardownPeer(preserveParticipants = false) {
-    this.clearTeardownTimer();
-    if (this.sessionTimer) {
-      window.clearTimeout(this.sessionTimer);
-      this.sessionTimer = null;
-    }
-
-    this.connections.forEach((conn) => {
-      try {
-        conn.close();
-      } catch {
-        // ignore close errors
-      }
-    });
-    this.connections = [];
-
-    if (this.hostConnection) {
-      try {
-        this.hostConnection.close();
-      } catch {
-        // ignore close errors
-      }
-      this.hostConnection = null;
-    }
-
-    if (this.peer) {
-      this.peer.destroy();
-      this.peer = null;
-    }
-
-    if (!preserveParticipants) {
-      this.participantsMap.clear();
-    }
-  }
-
-  private updateState(partial: Partial<SessionState>) {
-    this.state = {
-      ...this.state,
-      ...partial,
-      participants: partial.participants ?? this.state.participants,
-      catalogue: partial.catalogue ?? this.state.catalogue,
-      scoreboard: partial.scoreboard ?? this.state.scoreboard,
-    };
-    this.emitState();
-  }
-
-  private emitState() {
-    const snapshot = cloneState(this.state);
-    this.listeners.forEach((listener) => {
-      listener({ type: "state", state: snapshot });
-    });
-  }
-
-  private clearTeardownTimer() {
-    if (this.teardownTimer != null) {
-      window.clearTimeout(this.teardownTimer);
-      this.teardownTimer = null;
-    }
-  }
-
   private setAlert(message: string | null) {
     this.alert = message;
-    this.listeners.forEach((listener) => listener({ type: "alert", message }));
+    this.listeners.forEach((l) => l({ type: "alert", message }));
+  }
+  private send(conn: DataConnection, message: object) {
+    if (conn.open) conn.send({ ...message, protocol: PROTOCOL });
+  }
+  private broadcast(message: object) {
+    this.connections.forEach((c) => this.send(c, message));
+  }
+  private broadcastParticipants() {
+    this.broadcast({
+      type: "participants",
+      participants: this.state.participants,
+    });
+  }
+  private connectionTimeout() {
+    this.connectTimer = setTimeout(
+      () =>
+        this.fail(
+          "The connection took too long. Try again, or switch networks.",
+        ),
+      20000,
+    );
+  }
+  private connected() {
+    if (this.connectTimer) clearTimeout(this.connectTimer);
+    this.connectTimer = null;
+  }
+  private fail(message: string) {
+    track("connection-failed");
+    this.reset(message);
+  }
+  private bindPeerErrors(peer: Peer) {
+    peer.on("error", () => {
+      if (this.peer === peer && this.state.phase !== "ended")
+        this.fail(
+          "Could not connect to the room. Check the code and try again.",
+        );
+    });
+    peer.on("disconnected", () => {
+      if (this.peer !== peer || this.state.phase === "ended") return;
+      this.setAlert(
+        "The room service disconnected. Existing connections may still work.",
+      );
+      if (!peer.destroyed) peer.reconnect();
+    });
   }
 
-  private generateSessionCode(): string {
+  hostCreateLobby = (
+    name: string,
+    seconds: number,
+    catalogue: Catalogue,
+    options: RoomOptions,
+  ): void => {
+    if (this.peer || this.state.busy || !cleanName(name)) return;
+    const deck = shuffleDeck(selectMovies(catalogue, options));
+    if (!deck.length) {
+      this.setAlert("No films match those services. Try another selection.");
+      return;
+    }
+    this.reset();
     const words = [
-      "maple",
+      "amber",
       "cedar",
-      "ember",
-      "lumen",
-      "sage",
-      "aurora",
-      "quartz",
-      "onyx",
-      "arbor",
-      "pixel",
-      "nova",
-      "zephyr",
-      "marble",
+      "maple",
       "orbit",
-      "breeze",
+      "peach",
+      "river",
+      "coral",
+      "olive",
     ];
-    const word = words[Math.floor(Math.random() * words.length)];
-    const suffix = Math.floor(Math.random() * 900 + 1000);
-    return `${word}${suffix}`;
+    const random = crypto.getRandomValues(new Uint32Array(2));
+    const code = `${words[random[0] % words.length]}${1000 + (random[1] % 9000)}`;
+    this.update({ busy: true });
+    this.setAlert("Opening your room…");
+    const peer = new Peer(PREFIX + code, { secure: true, debug: 0 });
+    this.peer = peer;
+    this.connectionTimeout();
+    this.bindPeerErrors(peer);
+    peer.on("open", (id) => {
+      if (this.peer !== peer) return;
+      this.connected();
+      this.setAlert(null);
+      this.update({
+        role: "host",
+        phase: "lobby",
+        busy: false,
+        sessionCode: code,
+        selfId: id,
+        hostName: cleanName(name),
+        durationSeconds: duration(seconds),
+        participants: [participant(id, cleanName(name), "host")],
+        catalogue: deck,
+        options: structuredClone(options),
+        catalogueVersion: catalogue.version,
+      });
+      track("room-created");
+    });
+    peer.on("connection", (conn) => {
+      if (this.peer !== peer) {
+        conn.close();
+        return;
+      }
+      // Unjoined connections are bounded too; never replace a connection for an existing peer.
+      if (
+        this.state.phase !== "lobby" ||
+        this.connections.size >= MAX_PLAYERS - 1 ||
+        this.connections.has(conn.peer)
+      ) {
+        conn.on("open", () => this.send(conn, { type: "locked" }));
+        setTimeout(() => conn.close(), 1000);
+        return;
+      }
+      this.connections.set(conn.peer, conn);
+      const joinTimeout = setTimeout(() => {
+        if (!this.state.participants.some((p) => p.id === conn.peer && p.ready))
+          conn.close();
+      }, 20000);
+      conn.on("data", (payload) => {
+        if (this.connections.get(conn.peer) === conn)
+          this.hostMessage(conn, payload);
+      });
+      conn.on("close", () => {
+        clearTimeout(joinTimeout);
+        if (this.connections.get(conn.peer) !== conn) return;
+        this.connections.delete(conn.peer);
+        if (this.state.phase === "ended") return;
+        // Freeze the active roster, so someone leaving cannot turn a partial vote into a unanimous match.
+        const participants =
+          this.state.phase === "lobby"
+            ? this.state.participants.filter((p) => p.id !== conn.peer)
+            : this.state.participants.map((p) =>
+                p.id === conn.peer ? { ...p, connected: false } : p,
+              );
+        this.update({ participants });
+        this.broadcastParticipants();
+      });
+      conn.on("error", () => conn.close());
+    });
+  };
+
+  guestJoin = (name: string, rawCode: string): void => {
+    const code = cleanCode(rawCode);
+    if (this.peer || this.state.busy || !cleanName(name) || !code) return;
+    this.reset();
+    this.update({ busy: true, sessionCode: code });
+    this.setAlert("Joining the room…");
+    const peer = new Peer({ secure: true, debug: 0 });
+    this.peer = peer;
+    this.connectionTimeout();
+    this.bindPeerErrors(peer);
+    peer.on("open", (id) => {
+      if (this.peer !== peer) return;
+      this.update({ selfId: id });
+      const conn = peer.connect(PREFIX + code, { reliable: true });
+      this.hostConnection = conn;
+      conn.on("open", () =>
+        this.send(conn, { type: "join", name: cleanName(name) }),
+      );
+      conn.on("data", (payload) => {
+        if (this.hostConnection === conn) this.guestMessage(payload);
+      });
+      conn.on("close", () => {
+        if (this.hostConnection === conn && this.state.phase !== "ended")
+          this.fail("The host disconnected. Ask them to create a new room.");
+      });
+      conn.on("error", () => {
+        if (this.hostConnection === conn)
+          this.fail("Connection lost. Please join a new room.");
+      });
+    });
+  };
+
+  private hostMessage(conn: DataConnection, payload: unknown) {
+    if (!payload || typeof payload !== "object") return;
+    const m = payload as Record<string, unknown>;
+    if (m.protocol !== PROTOCOL) {
+      this.send(conn, { type: "locked" });
+      return;
+    }
+    if (m.type === "join") {
+      if (this.state.phase !== "lobby" || !cleanName(m.name)) {
+        this.send(conn, { type: "locked" });
+        return;
+      }
+      if (this.state.participants.some((p) => p.id === conn.peer)) return;
+      this.update({
+        participants: [
+          ...this.state.participants,
+          participant(conn.peer, cleanName(m.name), "guest"),
+        ],
+      });
+      this.send(conn, {
+        type: "config",
+        catalogue: this.state.catalogue,
+        catalogueVersion: this.state.catalogueVersion,
+        options: this.state.options,
+        durationSeconds: this.state.durationSeconds,
+        participants: this.state.participants,
+      });
+      this.broadcastParticipants();
+      return;
+    }
+    if (!this.state.participants.some((p) => p.id === conn.peer)) return;
+    if (m.type === "ready" && this.state.phase === "lobby") {
+      this.update({
+        participants: this.state.participants.map((p) =>
+          p.id === conn.peer ? { ...p, ready: true } : p,
+        ),
+      });
+      this.broadcastParticipants();
+      return;
+    }
+    if (
+      m.type === "vote" &&
+      typeof m.movieId === "string" &&
+      (m.choice === "yes" || m.choice === "no")
+    ) {
+      this.recordVote(conn.peer, m.movieId, m.choice);
+      return;
+    }
+    if (m.type === "results-received" && this.state.phase === "ended") {
+      this.pendingResults.delete(conn.peer);
+      if (!this.pendingResults.size) this.closePeers();
+    }
+  }
+
+  private guestMessage(payload: unknown) {
+    if (!payload || typeof payload !== "object") return;
+    const m = payload as Record<string, unknown>;
+    if (m.protocol !== PROTOCOL) {
+      this.fail("This room uses a different version. Refresh and try again.");
+      return;
+    }
+    if (m.type === "locked") {
+      this.fail(
+        "This room has started, finished, or is full. Ask the host for a new room.",
+      );
+      return;
+    }
+    if (m.type === "config" && this.state.phase === "setup") {
+      if (
+        !Array.isArray(m.catalogue) ||
+        !m.catalogue.length ||
+        m.catalogue.length > 50 ||
+        !m.catalogue.every(isMovie) ||
+        !Array.isArray(m.participants) ||
+        m.participants.length > MAX_PLAYERS ||
+        !m.participants.every(isParticipant) ||
+        !isRoomOptions(m.options) ||
+        typeof m.catalogueVersion !== "string" ||
+        typeof m.durationSeconds !== "number"
+      ) {
+        this.fail(
+          "The room sent an invalid movie list. Ask the host to create a new room.",
+        );
+        return;
+      }
+      this.connected();
+      this.setAlert(null);
+      this.update({
+        role: "guest",
+        phase: "lobby",
+        busy: false,
+        catalogue: m.catalogue,
+        catalogueVersion: String(m.catalogueVersion),
+        options: m.options,
+        durationSeconds: duration(m.durationSeconds),
+        participants: m.participants,
+        hostName: m.participants.find((p) => p.role === "host")?.name ?? "Host",
+      });
+      if (this.hostConnection)
+        this.send(this.hostConnection, { type: "ready" });
+      track("room-joined");
+      return;
+    }
+    if (
+      m.type === "participants" &&
+      this.state.phase !== "ended" &&
+      Array.isArray(m.participants) &&
+      m.participants.length <= MAX_PLAYERS &&
+      m.participants.every(isParticipant)
+    ) {
+      this.update({ participants: m.participants });
+      return;
+    }
+    if (
+      m.type === "start" &&
+      this.state.phase === "lobby" &&
+      typeof m.remainingMs === "number" &&
+      m.remainingMs > 0 &&
+      m.remainingMs <= 600000
+    ) {
+      const now = Date.now();
+      this.update({
+        phase: "active",
+        sessionStartedAt: now,
+        sessionEndsAt: now + m.remainingMs,
+      });
+      return;
+    }
+    if (
+      m.type === "end" &&
+      this.state.phase === "active" &&
+      Array.isArray(m.scoreboard) &&
+      m.scoreboard.length <= 50
+    ) {
+      const valid = m.scoreboard.every(
+        (v: VoteSummary) =>
+          v &&
+          isMovie(v.movie) &&
+          Number.isInteger(v.yes) &&
+          Number.isInteger(v.no) &&
+          Array.isArray(v.yesVoters) &&
+          v.yesVoters.every((n) => typeof n === "string") &&
+          typeof v.unanimous === "boolean",
+      );
+      if (!valid) {
+        this.fail("The room results could not be read.");
+        return;
+      }
+      this.update({
+        phase: "ended",
+        sessionEndedAt: Date.now(),
+        sessionEndsAt: null,
+        scoreboard: m.scoreboard,
+      });
+      if (this.hostConnection)
+        this.send(this.hostConnection, { type: "results-received" });
+      this.teardownTimer = setTimeout(() => this.closePeers(), 5000);
+    }
+  }
+
+  hostBeginSession = () => {
+    if (this.state.role !== "host" || this.state.phase !== "lobby") return;
+    if (
+      this.state.participants.length < 2 ||
+      this.state.participants.some((p) => !p.ready)
+    ) {
+      this.setAlert(
+        "Wait for at least one friend and for everyone to be ready.",
+      );
+      return;
+    }
+    this.setAlert(null);
+    const now = Date.now(),
+      ms = this.state.durationSeconds * 1000;
+    this.update({
+      phase: "active",
+      sessionStartedAt: now,
+      sessionEndsAt: now + ms,
+    });
+    this.broadcast({ type: "start", remainingMs: ms });
+    this.timer = setTimeout(this.hostEndSession, ms);
+    track("session-started");
+  };
+  submitVote = (movie: MovieSummary, choice: VoteChoice): boolean => {
+    if (
+      this.state.phase !== "active" ||
+      Date.now() >= (this.state.sessionEndsAt ?? 0)
+    )
+      return false;
+    if (this.state.role === "host")
+      return this.recordVote(this.state.selfId, movie.id, choice);
+    if (!this.hostConnection?.open) {
+      this.setAlert("Your connection dropped. This vote was not sent.");
+      return false;
+    }
+    this.send(this.hostConnection, { type: "vote", movieId: movie.id, choice });
+    return true;
+  };
+  private recordVote(id: string, movieId: string, choice: VoteChoice): boolean {
+    if (
+      this.state.phase !== "active" ||
+      Date.now() >= (this.state.sessionEndsAt ?? 0) ||
+      !this.state.participants.some((p) => p.id === id && p.connected) ||
+      !this.state.catalogue.some((m) => m.id === movieId)
+    )
+      return false;
+    const votes = this.votes.get(movieId) ?? new Map<string, VoteChoice>();
+    votes.set(id, choice);
+    this.votes.set(movieId, votes);
+    const participants = this.state.participants.map((p) => ({
+      ...p,
+      done: this.state.catalogue.every((m) => this.votes.get(m.id)?.has(p.id)),
+    }));
+    this.update({ participants });
+    this.broadcastParticipants();
+    if (participants.every((p) => p.done)) this.hostEndSession();
+    return true;
+  }
+  hostEndSession = () => {
+    if (this.state.role !== "host" || this.state.phase !== "active") return;
+    if (this.timer) clearTimeout(this.timer);
+    this.timer = null;
+    const scoreboard: VoteSummary[] = this.state.catalogue
+      .filter((m) => this.votes.has(m.id))
+      .map((movie) => {
+        const votes = this.votes.get(movie.id)!;
+        const yesVoters = this.state.participants
+          .filter((p) => votes.get(p.id) === "yes")
+          .map((p) => p.name);
+        const no = [...votes.values()].filter((v) => v === "no").length;
+        return {
+          movie,
+          yes: yesVoters.length,
+          no,
+          yesVoters,
+          votes: Object.fromEntries(votes),
+          unanimous: yesVoters.length === this.state.participants.length,
+        };
+      })
+      .sort(
+        (a, b) =>
+          b.yes - a.yes ||
+          a.no - b.no ||
+          a.movie.title.localeCompare(b.movie.title),
+      );
+    this.pendingResults = new Set(
+      [...this.connections.values()]
+        .filter(
+          (c) => c.open && this.state.participants.some((p) => p.id === c.peer),
+        )
+        .map((c) => c.peer),
+    );
+    this.update({
+      phase: "ended",
+      sessionEndedAt: Date.now(),
+      sessionEndsAt: null,
+      scoreboard,
+    });
+    this.broadcast({ type: "end", scoreboard });
+    track("session-completed");
+    if (scoreboard.some((s) => s.unanimous)) track("match-found");
+    this.teardownTimer = setTimeout(() => this.closePeers(), 5000);
+  };
+  reset = (message?: string) => {
+    this.closePeers();
+    this.votes.clear();
+    this.pendingResults.clear();
+    this.state = initial();
+    this.emit();
+    this.setAlert(message ?? null);
+  };
+  private closePeers() {
+    for (const timer of [this.timer, this.connectTimer, this.teardownTimer])
+      if (timer) clearTimeout(timer);
+    this.timer = this.connectTimer = this.teardownTimer = null;
+    const connections = [...this.connections.values()],
+      host = this.hostConnection,
+      peer = this.peer;
+    this.connections.clear();
+    this.hostConnection = null;
+    this.peer = null;
+    connections.forEach((c) => c.close());
+    host?.close();
+    peer?.destroy();
   }
 }
-
-const sessionManager = new SessionManager();
-
-export default sessionManager;
+export default new SessionManager();

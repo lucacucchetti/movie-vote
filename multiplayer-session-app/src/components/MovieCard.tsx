@@ -1,4 +1,4 @@
-import { PropsWithChildren } from "react";
+import { PropsWithChildren, useState } from "react";
 import { MovieSummary } from "../types";
 import {
   extractCriticScore,
@@ -29,6 +29,7 @@ function MovieCard({
   children,
 }: PropsWithChildren<MovieCardProps>) {
   const posterUrl = getPosterUrl(movie);
+  const [failedPoster, setFailedPoster] = useState<string | null>(null);
   const runtime = extractRuntime(movie);
   const genres = extractGenres(movie);
   const sources = extractSources(movie);
@@ -36,15 +37,29 @@ function MovieCard({
   const criticScore = formatScore(extractCriticScore(movie), 0);
 
   const sizeClass =
-    size === "small" ? "movie-card--small" : size === "medium" ? "movie-card--medium" : "movie-card--large";
+    size === "small"
+      ? "movie-card--small"
+      : size === "medium"
+        ? "movie-card--medium"
+        : "movie-card--large";
 
   return (
     <div className={`movie-card ${sizeClass}`}>
       <div className="movie-card__media">
-        {posterUrl ? (
-          <img className="movie-card__poster" src={posterUrl} alt={movie.title} />
+        {posterUrl && posterUrl !== failedPoster ? (
+          <img
+            className="movie-card__poster"
+            src={posterUrl}
+            alt={movie.title}
+            loading="lazy"
+            referrerPolicy="no-referrer"
+            onError={() => setFailedPoster(posterUrl)}
+          />
         ) : (
-          <div className="movie-card__poster movie-card__poster--fallback" aria-hidden="true">
+          <div
+            className="movie-card__poster movie-card__poster--fallback"
+            aria-hidden="true"
+          >
             {movie.title.slice(0, 1).toUpperCase()}
           </div>
         )}
@@ -57,11 +72,11 @@ function MovieCard({
 
       <div className="movie-card__meta">
         <h3>{movie.title}</h3>
-        <p className="movie-card__details">{[movie.year, runtime].filter(Boolean).join(" • ")}</p>
+        <p className="movie-card__details">
+          {[movie.year, runtime].filter(Boolean).join(" • ")}
+        </p>
         {genres.length > 0 && (
-          <p className="movie-card__genres">
-            {genres.join(", ")}
-          </p>
+          <p className="movie-card__genres">{genres.join(", ")}</p>
         )}
         {(audienceScore || criticScore) && (
           <p className="movie-card__ratings">

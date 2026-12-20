@@ -1,35 +1,52 @@
 export type Role = "host" | "guest";
-
 export type SessionPhase = "setup" | "lobby" | "active" | "ended";
-
 export type VoteChoice = "yes" | "no";
-
+export type Collection = "popular" | "recent";
 export interface Participant {
   id: string;
   name: string;
   role: Role;
+  connected: boolean;
+  ready: boolean;
+  done: boolean;
 }
-
 export interface MovieSummary {
   id: string;
-  imdbId?: string | null;
-  tmdbId?: string | null;
   title: string;
   year?: number | null;
   runtimeMin?: number | null;
   overview?: string | null;
-  tagline?: string | null;
-  genres?: string[] | null;
   posterUrl?: string | null;
-  poster?: string | null;
-  backdropUrl?: string | null;
-  backdrop?: string | null;
+  genreNames?: string[];
   userRating?: number | null;
   criticScore?: number | null;
-  sources?: string[] | null;
-  [key: string]: unknown;
+  availability: Record<string, string[]>;
+  collections: Record<string, Collection[]>;
+  availableOn?: string[];
+  imdbId?: string | null;
+  tmdbId?: string | number | null;
 }
-
+export interface Provider {
+  id: string;
+  name: string;
+}
+export interface Catalogue {
+  schemaVersion: 2;
+  generatedAt: string;
+  version: string;
+  regions: {
+    code: string;
+    name: string;
+    enabled: boolean;
+    providers: Provider[];
+  }[];
+  movies: MovieSummary[];
+}
+export interface RoomOptions {
+  region: string;
+  providers: string[];
+  collection: Collection;
+}
 export interface VoteSummary {
   movie: MovieSummary;
   yes: number;
@@ -38,10 +55,10 @@ export interface VoteSummary {
   unanimous: boolean;
   yesVoters: string[];
 }
-
 export interface SessionState {
   role: Role | null;
   phase: SessionPhase;
+  busy: boolean;
   sessionCode: string;
   durationSeconds: number;
   participants: Participant[];
@@ -52,8 +69,9 @@ export interface SessionState {
   sessionEndedAt: number | null;
   catalogue: MovieSummary[];
   scoreboard: VoteSummary[];
+  options: RoomOptions | null;
+  catalogueVersion: string;
 }
-
 export type SessionEvent =
   | { type: "state"; state: SessionState }
   | { type: "alert"; message: string | null };
