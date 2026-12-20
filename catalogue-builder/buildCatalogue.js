@@ -1,284 +1,248 @@
-// buildCatalogue.js
-//
-// Goal:
-// - Build a balanced UK catalogue from popular favourites and recent releases.
-// - Fetch title details and subscription availability from Watchmode.
-// - Validate, dedupe, deterministically order, and atomically write the result.
+import "dotenv/config";
+import fs from "node:fs/promises";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+import { setTimeout as delay } from "node:timers/promises";
 
-import 'dotenv/config';
-import fs from 'fs/promises';
-import https from 'https';
-import path from 'path';
-
-// --- config ----------------------------------------------------
-
-const API_KEY = process.env.WATCHMODE_API_KEY;
-const REGION  = process.env.REGION || 'GB';
-const API_BASE_URL = 'https://api.watchmode.com/v1';
-
-
-const STREAMING_SOURCES = [
-  { name: "Netflix",      id: 203 },
-  { name: "Prime Video",  id: 26  },
-  { name: "Disney+",      id: 372 },
-  { name: "Apple TV+",    id: 371 },
+const REGION_NAMES = {
+  GB: "United Kingdom",
+  AR: "Argentina",
+  US: "United States",
+};
+const PROVIDERS = [
+  { id: "203", name: "Netflix" },
+  { id: "26", name: "Prime Video" },
+  { id: "372", name: "Disney+" },
+  { id: "371", name: "Apple TV+" },
 ];
-
-const CURRENT_YEAR = new Date().getUTCFullYear();
-const RECENT_START_YEAR = CURRENT_YEAR - 2;
-const TODAY = new Date().toISOString().slice(0, 10).replaceAll('-', '');
-
-const SELECTIONS = [
-  {
-    name: 'popular',
-    limit: 8,
-    params: {
-      sort_by: 'popularity_desc',
-      critic_score_low: '70',
-      user_rating_low: '7',
-    },
-  },
-  {
-    name: 'recent',
-    limit: 5,
-    params: {
-      sort_by: 'release_date_desc',
-      release_date_start: `${RECENT_START_YEAR}0101`,
-      release_date_end: TODAY,
-      user_rating_low: '6.5',
-    },
-  },
-];
-
-const MINIMUM_CATALOGUE_SIZE = 20;
-const MINIMUM_TITLES_PER_SERVICE = 4;
-
-function parseOutputFile() {
-  const outputIndex = process.argv.indexOf('--output');
-  if (outputIndex === -1) {
-    return process.env.OUTPUT_FILE || 'catalogue.json';
+export function normalizeTitle(d, regions, discovered) {
+  const availability = {},
+    collections = {};
+  for (const region of regions) {
+    availability[region] = [
+      ...new Set(
+        (d.sources ?? [])
+          .filter(
+            (s) =>
+              s.region === region &&
+              s.type === "sub" &&
+              PROVIDERS.some((p) => p.id === String(s.source_id)),
+          )
+          .map((s) => String(s.source_id)),
+      ),
+    ];
+    collections[region] = [...(discovered[region] ?? [])];
   }
-
-  const output = process.argv[outputIndex + 1];
-  if (!output) {
-    throw new Error('Missing path after --output.');
-  }
-  return output;
-}
-
-const OUTPUT_FILE = parseOutputFile();
-
-// --- helper utils ---------------------------------------------
-
-async function fetchJson(endpoint, params = {}) {
-  const url = new URL(`${API_BASE_URL}${endpoint}`);
-  Object.entries(params).forEach(([key, value]) => {
-    if (value !== undefined && value !== null && value !== '') {
-      url.searchParams.set(key, String(value));
-    }
-  });
-
-  return new Promise((resolve, reject) => {
-    const request = https.get(url, { headers: { 'X-API-Key': API_KEY } }, (response) => {
-      const chunks = [];
-      response.on('data', (chunk) => chunks.push(chunk));
-      response.on('end', () => {
-        const status = response.statusCode || 0;
-        if (status < 200 || status >= 300) {
-          reject(new Error(`Watchmode request failed ${status} ${response.statusMessage || ''} for ${endpoint}`));
-          return;
-        }
-
-        try {
-          resolve(JSON.parse(Buffer.concat(chunks).toString('utf-8')));
-        } catch (error) {
-          reject(new Error(`Watchmode returned invalid JSON for ${endpoint}: ${error.message}`));
-        }
-      });
-    });
-    request.on('error', (error) => {
-      reject(new Error(`Watchmode request failed for ${endpoint}: ${error.message}`));
-    });
-  });
-}
-
-function stableHash(value) {
-  let hash = 2166136261;
-  for (const character of value) {
-    hash ^= character.codePointAt(0);
-    hash = Math.imul(hash, 16777619);
-  }
-  return hash >>> 0;
-}
-
-function orderDeterministically(items) {
-  return [...items].sort((left, right) => {
-    return stableHash(String(left.id)) - stableHash(String(right.id));
-  });
-}
-
-// --- Watchmode API calls --------------------------------------
-
-async function getTitlesForSource(sourceId, selection) {
-  const params = {
-    source_ids: String(sourceId),
-    regions: REGION,
-    types: 'movie',
-    source_types: 'sub',
-    limit: String(selection.limit),
-    ...selection.params,
-  };
-
-  const data = await fetchJson('/list-titles/', params);
-
-  // data.titles should be an array of lightweight entries
-  // Return as-is for now; we'll enrich later.
-  return data.titles || [];
-}
-
-async function getDetailsForTitle(watchmodeId) {
-  const details = await fetchJson(`/title/${watchmodeId}/details/`, {
-    append_to_response: 'sources',
-    regions: REGION,
-  });
-
-  const sources = Array.isArray(details.sources)
-    ? details.sources
-        .filter((source) => source.type === 'sub' && source.region === REGION)
-        .map((source) => source.name)
-    : [];
-
-  // Normalize into the shape the frontend swipe card will need.
-  // We'll keep only what we actually care about.
   return {
-    id: details.id, // Watchmode's internal id
-    imdbId: details.imdb_id || null,
-    tmdbId: details.tmdb_id || null,
-
-    title: details.title,
-    year: details.year,
-    runtimeMin: details.runtime_minutes || null,
-
-    // Short description / blurb
-    overview: details.plot_overview || details.plot || "",
-
-    // Poster / image to show in card
-    posterUrl: details.poster || details.poster_url || details.image_url || null,
-
-    // Some kind of score for "quality" we can maybe display
-    userRating: details.user_rating || null,         // e.g. audience score
-    criticScore: details.critic_score || null,       // e.g. critic score
-    genreNames: details.genre_names || details.genres || [],
-
-    // Which services it seems to be on (based on /sources)
-    availableOn: Array.from(new Set(sources)).sort(),
+    id: String(d.id),
+    title: d.title,
+    year: d.year ?? null,
+    runtimeMin: d.runtime_minutes ?? null,
+    overview: d.plot_overview ?? d.plot ?? "",
+    posterUrl: d.poster ?? null,
+    genreNames: (d.genre_names ?? []).filter((g) => typeof g === "string"),
+    userRating: d.user_rating ?? null,
+    criticScore: d.critic_score ?? null,
+    imdbId: d.imdb_id ?? null,
+    tmdbId: d.tmdb_id ?? null,
+    availability,
+    collections,
   };
 }
-
-function validateCatalogue(items) {
-  const errors = [];
+export function validateCatalogue(catalogue) {
+  if (catalogue.schemaVersion !== 2 || !catalogue.movies.length)
+    throw new Error("Empty or invalid catalogue");
   const ids = new Set();
-
-  if (items.length < MINIMUM_CATALOGUE_SIZE) {
-    errors.push(`Expected at least ${MINIMUM_CATALOGUE_SIZE} titles, received ${items.length}.`);
+  for (const m of catalogue.movies) {
+    if (
+      !m.id ||
+      !m.title ||
+      !m.overview ||
+      !m.posterUrl?.startsWith("https://") ||
+      ids.has(m.id)
+    )
+      throw new Error("Invalid or duplicate movie in catalogue");
+    ids.add(m.id);
   }
-
-  items.forEach((item, index) => {
-    const label = item.title || `item ${index + 1}`;
-    if (item.id === undefined || item.id === null) errors.push(`${label}: missing id.`);
-    if (!item.title) errors.push(`Item ${index + 1}: missing title.`);
-    if (!item.posterUrl) errors.push(`${label}: missing poster URL.`);
-    if (!item.overview) errors.push(`${label}: missing overview.`);
-    if (ids.has(String(item.id))) errors.push(`${label}: duplicate id ${item.id}.`);
-    ids.add(String(item.id));
-  });
-
-  STREAMING_SOURCES.forEach((service) => {
-    const count = items.filter((item) => item.discoveredOn.includes(service.name)).length;
-    if (count < MINIMUM_TITLES_PER_SERVICE) {
-      errors.push(`${service.name}: expected at least ${MINIMUM_TITLES_PER_SERVICE} discovered titles, received ${count}.`);
-    }
-  });
-
-  if (errors.length) {
-    throw new Error(`Catalogue validation failed:\n- ${errors.join('\n- ')}`);
-  }
-}
-
-async function writeJsonAtomically(file, value) {
-  const resolved = path.resolve(file);
-  const temporary = `${resolved}.tmp-${process.pid}`;
-  await fs.mkdir(path.dirname(resolved), { recursive: true });
-  await fs.writeFile(temporary, `${JSON.stringify(value, null, 2)}\n`, 'utf-8');
-  await fs.rename(temporary, resolved);
-}
-
-// --- main orchestration ---------------------------------------
-
-async function main() {
-  if (!API_KEY) {
-    console.error("ERROR: WATCHMODE_API_KEY missing. Add it to .env or env vars.");
-    process.exit(1);
-  }
-
-  // Step 1. For each streaming platform, fetch popular and recent titles.
-  const perServiceRaw = {};
-  for (const svc of STREAMING_SOURCES) {
-    perServiceRaw[svc.name] = [];
-    for (const selection of SELECTIONS) {
-      console.log(`Fetching ${selection.limit} ${selection.name} titles for ${svc.name} (${svc.id})...`);
-      const titles = await getTitlesForSource(svc.id, selection);
-      perServiceRaw[svc.name].push(...titles);
+  for (const region of catalogue.regions.filter((r) => r.enabled)) {
+    const titles = catalogue.movies.filter(
+      (m) => m.availability[region.code]?.length,
+    );
+    if (titles.length < 30)
+      throw new Error(
+        `Not enough verified movies for ${region.code}: ${titles.length}`,
+      );
+    for (const p of region.providers) {
+      if (
+        titles.filter((m) => m.availability[region.code].includes(p.id))
+          .length < 3
+      )
+        throw new Error(
+          `Not enough verified titles for ${region.code}/${p.name}`,
+        );
     }
   }
-
-  // Step 2. Merge all lightweight results into one set of unique watchmode IDs
-  // We dedupe because the same movie might be on Netflix *and* Prime.
-  const uniqueById = new Map();
-  for (const [svcName, arr] of Object.entries(perServiceRaw)) {
-    for (const t of arr) {
-      if (!uniqueById.has(t.id)) {
-        uniqueById.set(t.id, {
-          id: t.id,
-          // store which service(s) we saw it under at discovery time;
-          // we'll append to this if we see it again.
-          discoveredOn: new Set([svcName]),
-        });
-      } else {
-        uniqueById.get(t.id).discoveredOn.add(svcName);
+}
+export async function buildCatalogue({
+  apiKey,
+  output,
+  requestedRegions = ["GB", "AR", "US"],
+  maxTitles = 160,
+}) {
+  if (!apiKey) throw new Error("WATCHMODE_API_KEY is required");
+  let estimatedCredits = 0;
+  const api = async (endpoint, params = {}, credits = 1) => {
+    estimatedCredits += credits;
+    if (estimatedCredits > 400)
+      throw new Error("Per-refresh credit limit reached");
+    const url = new URL(`https://api.watchmode.com/v1/${endpoint}/`);
+    Object.entries(params).forEach(([k, v]) =>
+      url.searchParams.set(k, String(v)),
+    );
+    // Never include the key in URLs, exceptions or logs. No paid upgrades or billing calls.
+    for (let attempt = 0; attempt < 4; attempt++) {
+      await delay(1100); // Stay below the free plan's per-minute limit.
+      const response = await fetch(url, {
+        headers: { "X-API-Key": apiKey },
+        signal: AbortSignal.timeout(20000),
+      });
+      if (response.ok) return response.json();
+      if ((response.status === 429 || response.status >= 500) && attempt < 3) {
+        await delay(
+          Math.min(
+            60000,
+            Math.max(
+              15000,
+              Number(response.headers.get("retry-after") || 30) * 1000,
+            ),
+          ),
+        );
+        continue;
       }
+      throw new Error(`Watchmode ${endpoint}: HTTP ${response.status}`);
+    }
+  };
+  const status = await api("status");
+  if (
+    !Number.isFinite(status.quota) ||
+    !Number.isFinite(status.quotaUsed) ||
+    status.quota - status.quotaUsed < 400
+  ) {
+    throw new Error(
+      "Not enough free quota for a complete refresh; existing catalogue left unchanged",
+    );
+  }
+  const allowed = await api("regions");
+  const regions = requestedRegions.map((code) => ({
+    code,
+    name: REGION_NAMES[code] ?? code,
+    enabled: allowed.some((r) => r.country === code && r.plan_enabled),
+    providers: PROVIDERS,
+  }));
+  const enabled = regions.filter((r) => r.enabled).map((r) => r.code);
+  if (!enabled.includes("GB"))
+    throw new Error(
+      "UK data is unavailable on this key; keeping the current catalogue",
+    );
+  console.log(
+    `Enabled regions: ${enabled.join(", ")}. Unavailable: ${
+      regions
+        .filter((r) => !r.enabled)
+        .map((r) => r.code)
+        .join(", ") || "none"
+    }.`,
+  );
+  const now = new Date(),
+    cutoff = new Date(now);
+  cutoff.setUTCFullYear(now.getUTCFullYear() - 2);
+  const lists = [],
+    discovered = new Map();
+  for (const region of enabled)
+    for (const provider of PROVIDERS)
+      for (const collection of ["popular", "recent"]) {
+        const result = await api("list-titles", {
+          source_ids: provider.id,
+          source_types: "sub",
+          types: "movie",
+          regions: region,
+          sort_by:
+            collection === "popular" ? "popularity_desc" : "release_date_desc",
+          limit: collection === "popular" ? 30 : 15,
+          ...(collection === "recent"
+            ? {
+                release_date_start: cutoff.toISOString().slice(0, 10),
+                release_date_end: now.toISOString().slice(0, 10),
+                user_rating_low: 5,
+              }
+            : {}),
+        });
+        if (!Array.isArray(result.titles))
+          throw new Error("Invalid title discovery response");
+        lists.push(result.titles.map((t) => String(t.id)));
+        for (const t of result.titles) {
+          const entry = discovered.get(String(t.id)) ?? {};
+          entry[region] ??= new Set();
+          entry[region].add(collection);
+          discovered.set(String(t.id), entry);
+        }
+      }
+  // Round-robin across services, countries and collections instead of exhausting one service first.
+  const selected = new Set();
+  for (
+    let i = 0;
+    i < Math.max(...lists.map((l) => l.length)) && selected.size < maxTitles;
+    i++
+  ) {
+    for (const list of lists) {
+      if (list[i] && selected.size < maxTitles) selected.add(list[i]);
     }
   }
-
-  const allWatchmodeIds = Array.from(uniqueById.keys());
-  console.log(`Total unique titles across all services: ${allWatchmodeIds.length}`);
-
-  // Step 3. For each unique ID, fetch full details
-  const enriched = [];
-  for (const wmId of allWatchmodeIds) {
-    console.log(`  Enriching title ${wmId}...`);
-    const d = await getDetailsForTitle(wmId);
-
-    // attach discoveredOn info too, since it's nice to show badges in the UI
-    const discoveredEntry = uniqueById.get(wmId);
-    d.discoveredOn = Array.from(discoveredEntry.discoveredOn);
-
-    enriched.push(d);
+  const movies = [];
+  for (const id of selected) {
+    const d = await api(
+      `title/${id}/details`,
+      { append_to_response: "sources", regions: enabled.join(",") },
+      2,
+    );
+    const movie = normalizeTitle(d, enabled, discovered.get(id));
+    if (
+      movie.title &&
+      movie.overview &&
+      movie.posterUrl?.startsWith("https://") &&
+      Object.values(movie.availability).some((v) => v.length)
+    )
+      movies.push(movie);
   }
-
-  // Step 4. Validate and order by a stable hash so unchanged inputs do not
-  // generate noisy whole-file diffs while the deck still feels shuffled.
-  validateCatalogue(enriched);
-  const ordered = orderDeterministically(enriched);
-
-  // Step 5. Write output catalogue.json
-  // This is what you'll import in the frontend.
-  await writeJsonAtomically(OUTPUT_FILE, ordered);
-
-  console.log(`\nDone. Wrote ${OUTPUT_FILE} with ${ordered.length} titles.\n`);
+  const generatedAt = new Date().toISOString();
+  const catalogue = {
+    schemaVersion: 2,
+    provider: "watchmode",
+    generatedAt,
+    version: generatedAt,
+    regions,
+    movies,
+  };
+  validateCatalogue(catalogue);
+  await fs.mkdir(path.dirname(path.resolve(output)), { recursive: true });
+  const temporary = `${output}.tmp`;
+  await fs.writeFile(temporary, JSON.stringify(catalogue));
+  await fs.rename(temporary, output);
+  console.log(
+    `Wrote ${movies.length} films. Estimated credits: ${estimatedCredits}.`,
+  );
 }
-
-main().catch(err => {
-  console.error(err);
-  process.exit(1);
-});
+if (
+  process.argv[1] &&
+  path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)
+) {
+  const outputIndex = process.argv.indexOf("--output");
+  const output =
+    outputIndex >= 0 ? process.argv[outputIndex + 1] : "catalogue.json";
+  if (!output) throw new Error("Missing --output path");
+  buildCatalogue({ apiKey: process.env.WATCHMODE_API_KEY, output }).catch(
+    (e) => {
+      console.error(e.message);
+      process.exitCode = 1;
+    },
+  );
+}

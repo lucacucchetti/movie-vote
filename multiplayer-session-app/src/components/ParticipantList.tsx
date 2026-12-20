@@ -15,7 +15,16 @@ function ParticipantList({ participants, selfId }: ParticipantListProps) {
 
         return (
           <li key={participant.id}>
-            <span>{participant.name}</span>
+            <span>
+              {participant.name}
+              {!participant.connected
+                ? " · disconnected"
+                : !participant.ready
+                  ? " · joining…"
+                  : participant.done
+                    ? " · finished"
+                    : ""}
+            </span>
             <span className="badge">{badgeLabel}</span>
           </li>
         );
