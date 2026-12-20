@@ -1,0 +1,12 @@
+{
+  "name": "movie-catalogue-builder",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "build": "node buildCatalogue.js",
+    "build:review": "node buildCatalogue.js --output catalogue.candidate.json"
+  },
+  "dependencies": {
+    "dotenv": "^17.2.3"
+  }
+}
