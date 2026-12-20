@@ -11,4 +11,11 @@
 - Fixed and browser-verified invitation hash changes when opening a new room link in an existing tab.
 - Source credential checks passed. The known existing Watchmode key is separately checked for exact matches before publishing source. This does not claim a comprehensive security audit.
 
-Remaining release checks: GitHub CI and live deployment smoke check. Cross-device/mobile-network testing remains a follow-up even if local responsive rendering succeeds.
+PR #1 passed GitHub CI, merged and deployed. Live two-tab create/join/vote/result checks passed. Cross-device/mobile-network testing remains a follow-up even if local responsive rendering succeeds.
+
+
+Usage reporting and alternative-provider follow-up:
+
+- 13 frontend tests, seven builder tests and three reporting tests passed. New coverage includes UK/Argentina/US normalization, subscription-only/expiry rules, regional merges, budget enforcement, preservation of published data on failure, event status/bot/date filtering and missing-log disclosure.
+- Movie of the Night integration is prepared but requires a free-account key and real-catalog validation before switching the live provider. No ads were enabled.
+- The private CloudFront v2 collector was configured with seven selected fields and 14-day retention. No publishing role was created. End-to-end event delivery is checked separately from this source validation.

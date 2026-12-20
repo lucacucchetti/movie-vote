@@ -199,6 +199,7 @@ export class SessionManager {
         catalogue: deck,
         options: structuredClone(options),
         catalogueVersion: catalogue.version,
+        catalogueProvider: catalogue.provider ?? "watchmode",
       });
       track("room-created");
     });
@@ -300,6 +301,7 @@ export class SessionManager {
         type: "config",
         catalogue: this.state.catalogue,
         catalogueVersion: this.state.catalogueVersion,
+        catalogueProvider: this.state.catalogueProvider,
         options: this.state.options,
         durationSeconds: this.state.durationSeconds,
         participants: this.state.participants,
@@ -370,6 +372,12 @@ export class SessionManager {
         busy: false,
         catalogue: m.catalogue,
         catalogueVersion: String(m.catalogueVersion),
+        catalogueProvider:
+          m.catalogueProvider === "movieofthenight"
+            ? "movieofthenight"
+            : m.catalogueProvider === "demo"
+              ? "demo"
+              : "watchmode",
         options: m.options,
         durationSeconds: duration(m.durationSeconds),
         participants: m.participants,

@@ -31,6 +31,7 @@ export interface Provider {
   name: string;
 }
 export interface Catalogue {
+  provider?: "watchmode" | "movieofthenight" | "demo";
   schemaVersion: 2;
   generatedAt: string;
   version: string;
@@ -71,6 +72,7 @@ export interface SessionState {
   scoreboard: VoteSummary[];
   options: RoomOptions | null;
   catalogueVersion: string;
+  catalogueProvider?: Catalogue["provider"];
 }
 export type SessionEvent =
   | { type: "state"; state: SessionState }
