@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'">
+<title>Movie Vote · Usage</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f7f4ed;color:#202c2a;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+main{max-width:1140px;margin:auto;padding:36px 5%}header,li{display:flex;align-items:center;justify-content:space-between;gap:12px}
+header{border-bottom:1px solid #c9cec5;padding-bottom:18px;color:#275d4d;font-weight:650}
+header b{font-size:21px;letter-spacing:-1px}i{color:#be4427;font-style:normal}h1{font:normal 44px Georgia,serif;letter-spacing:-1.5px;margin:32px 0 6px}
+p{color:#57655f;margin:8px 0 15px}h2{font-size:17px;letter-spacing:-.4px;margin:0 0 15px}
+section{background:#fffef9;border:1px solid #dcdfd5;border-radius:16px;padding:20px;min-width:0}
+.kpis{display:grid;grid-template-columns:repeat(5,1fr);padding:22px 25px;background:#204c40;color:white;gap:15px;font-size:14px;margin-top:24px}
+.kpis b{font:40px Georgia,serif;display:block;margin-bottom:6px}.kpis div:first-child b{color:#f9cd91}
+.grid{display:grid;gap:14px;grid-template-columns:repeat(3,1fr);margin:18px 0}
+ul{padding:0;margin:0;list-style:none;max-height:255px;overflow:auto}
+li{font-size:14px;border-top:1px solid #edf0e8;padding:7px 0}strong{color:#275d4d}
+table{border-collapse:collapse;text-align:right;width:100%;font-size:14px;white-space:nowrap}
+td,th{padding:9px 8px;border-top:1px solid #dee3dd}th{font-weight:550;color:#52635b}td:first-child,th:first-child{text-align:left}td:last-child{color:#275d4d;font-weight:bold}
+.overflow{overflow:auto}small,footer,section p{font-size:13px;color:#57655f}
+footer{padding:16px 2px}.note{font-size:14px;color:#984226}
+@media(max-width:810px){.grid,.kpis{grid-template-columns:repeat(2,1fr)}.kpis div:first-child{grid-column:1/-1}h1{font-size:34px}}
+@media(max-width:510px){.grid{grid-template-columns:1fr}main{padding:20px 4%}header{font-size:12px}}
+</style>
+<main>
+<header><b><i>▶</i> movie<i>vote</i></b><span>Private · Local report</span></header>
+<h1>Movie nights</h1>
+<div>$period</div>
+<div class="note">$note</div>
+<section class="kpis">$kpis</section>
+<p>A successful night means everyone agreed and the host registered a watch click within two minutes. Multiple clicks count once per round. Playback is unknown.</p>
+<section>
+<h2>Weekly activity</h2>
+<div class="overflow"><table>
+<thead><tr><th>Week of</th><th>Visits</th><th>Rooms</th><th>Completed</th><th>Matches</th><th>Clicks</th><th>Successful</th></tr></thead>
+<tbody>$weekly</tbody></table></div>
+<small>Monday to Sunday, UTC. Up to 12 weeks with delivered requests. First and latest weeks may be partial.</small>
+</section>
+<div class="grid">$tables</div>
+<section><h2>Catalog and costs</h2>
+<p><strong>$films films · $countries countries</strong> · Local catalog built $date UTC</p>
+<p>$rolling of 950 local requests in the past 32 days. The provider allows 1,000 per month. Calls made elsewhere are excluded.</p>
+<p>Read $files log files ($volume MB). Estimated S3 cost for these logs and event requests is <strong>$cost USD</strong>. This models London storage for 14 days and request charges. It excludes other hosting, transfer and credits. Actual billing can differ.</p></section>
+<footer>Latest log delivery · $latest UTC. Counts can miss delayed events, closed tabs, opt-outs or disconnected hosts. Devices and referral groups are approximate. Visitors may choose multiple services. The join ratio uses aggregate events and may cross reporting windows. Automated traffic can still appear. No individual visitor tracking.</footer>
+</main></html>

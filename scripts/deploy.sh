@@ -12,7 +12,7 @@ fi
 root=multiplayer-session-app/dist
 node scripts/check-catalogue.mjs "$root/catalogue.json"
 aws s3 cp "$root/assets/" "s3://$SITE_BUCKET/assets/" --recursive --cache-control 'public, max-age=31536000, immutable'
-aws s3 cp "$root/_events/" "s3://$SITE_BUCKET/_events/" --recursive --content-type text/plain --cache-control no-store
+aws s3 sync "$root/_events/" "s3://$SITE_BUCKET/_events/" --size-only --content-type text/plain --cache-control no-store
 for file in catalogue.json favicon.svg robots.txt; do
   aws s3 cp "$root/$file" "s3://$SITE_BUCKET/$file" --cache-control 'max-age=0, must-revalidate'
 done

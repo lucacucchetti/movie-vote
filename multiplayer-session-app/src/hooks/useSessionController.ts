@@ -20,6 +20,8 @@ export function useSessionController() {
       endSession: manager.hostEndSession,
       submitVote: manager.submitVote,
       reset: manager.reset,
+      watchOpened: manager.watchOpened,
+      recordExit: manager.recordExit,
     },
   };
 }

@@ -62,6 +62,10 @@ Room state lives in browser memory. The host receives votes and shares results w
 
 Hosting, PeerJS services and poster hosts receive network traffic. App usage events are implemented but **disabled by default**. They contain fixed event names, with no names, codes, film choices or visitor IDs, honor Do Not Track and support opting out. The maintained deployment enables them with a private, 14-day CloudFront log collector and a weekly aggregate usage report. IPs, queries, referrers and cookies are excluded from that collector; ordinary request logging remains independent of the event opt-out. Fork/local builds require their own collector and matching disclosure before enabling events. See [hosting and telemetry](infra/README.md).
 
+To try the app without adding activity events, open `/#test=1` before creating a room. Use its invitation link or QR code on every device. Manual code entry can count a visit and join attempt before the guest learns it is a test room. A browser’s ordinary page requests still reach the host.
+
+The local dashboard groups selected countries and services, time bands, group sizes, entry sources, devices and faults. After a unanimous result, browsers can keep the peer connection open for up to two minutes. A guest who allows counts can signal a watch click to the host without sending the target URL or service. The host counts at most one successful night. The weekly report distinguishes this from all watch clicks, including repeated and later clicks. It cannot measure actual playback.
+
 ## Data and project direction
 
 - [Data-source comparison and monetization constraints](docs/data-sources.md)
