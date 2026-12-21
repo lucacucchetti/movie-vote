@@ -15,8 +15,8 @@ if ! mkdir "$lock" 2>/dev/null; then
 fi
 trap 'rmdir "$lock"' EXIT
 # Leave enough time between unattended runs and preserve quota for manual recovery.
-node --input-type=module -e 'import fs from "node:fs"; const p=".private/last-refresh.json"; if(fs.existsSync(p) && Date.now()-JSON.parse(fs.readFileSync(p)).at < 6*86400000) process.exit(10)' || {
-  code=$?; if [[ "$code" == 10 ]]; then echo 'A successful refresh ran within six days; skipping.'; exit 0; fi; exit "$code";
+node --input-type=module -e 'import fs from "node:fs"; const p=".private/last-refresh.json"; if(fs.existsSync(p) && Date.now()-JSON.parse(fs.readFileSync(p)).at < 13*86400000) process.exit(10)' || {
+  code=$?; if [[ "$code" == 10 ]]; then echo 'A successful refresh ran within thirteen days; skipping.'; exit 0; fi; exit "$code";
 }
 (cd catalogue-builder && node buildCatalogue.js --output ../multiplayer-session-app/public/catalogue.json)
 bash scripts/deploy.sh catalogue

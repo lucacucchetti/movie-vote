@@ -68,7 +68,12 @@ export function validateCatalogue(catalogue) {
     const titles = catalogue.movies.filter(
       (m) => m.availability[region.code]?.length,
     );
-    if (titles.length < 30)
+    // Some markets have only one supported subscription and one page of 20 films.
+    const minimum =
+      catalogue.provider === "movieofthenight"
+        ? Math.min(30, region.providers.length * 10)
+        : 30;
+    if (titles.length < minimum)
       throw new Error(
         `Not enough verified movies for ${region.code}: ${titles.length}`,
       );
@@ -244,8 +249,9 @@ if (
     if (provider === "watchmode")
       return buildCatalogue({ apiKey: process.env.WATCHMODE_API_KEY, output });
     if (provider === "movieofthenight") {
-      const { buildStreamingCatalogue } =
-        await import("./buildStreamingCatalogue.js");
+      const { buildStreamingCatalogue } = await import(
+        "./buildStreamingCatalogue.js"
+      );
       return buildStreamingCatalogue({
         apiKey: process.env.STREAMING_AVAILABILITY_API_KEY,
         output,

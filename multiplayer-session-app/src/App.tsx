@@ -6,7 +6,7 @@ import MovieCard from "./components/MovieCard";
 import ParticipantList from "./components/ParticipantList";
 import { useSessionController } from "./hooks/useSessionController";
 import { Catalogue, VoteChoice } from "./types";
-import { loadCatalogue } from "./services/catalogue";
+import { loadCatalogue, watchLinks } from "./services/catalogue";
 import { cleanCode } from "./services/session/SessionManager";
 import {
   setUsageEnabled,
@@ -121,6 +121,7 @@ export default function App() {
     }
   };
   const winner = s.scoreboard.find((v) => v.yes > 0);
+  const links = winner ? watchLinks(catalogue, s.options, winner.movie.id) : [];
   return (
     <main className="container">
       <nav className="topbar">
@@ -223,11 +224,8 @@ export default function App() {
             <span>{s.catalogue.length} films</span>
             <span>{formatDuration(s.durationSeconds)} to vote</span>
             <span>
-              {s.options?.region === "GB"
-                ? "United Kingdom"
-                : s.options?.region === "AR"
-                  ? "Argentina"
-                  : "United States"}
+              {catalogue?.regions.find((r) => r.code === s.options?.region)
+                ?.name ?? s.options?.region}
             </span>
           </div>
           <h2>
@@ -374,6 +372,20 @@ export default function App() {
                   : `${winner.yes} OF ${s.participants.length} SAID YES`}
               </span>
               <MovieCard movie={winner.movie} size="medium">
+                {links.length > 0 && (
+                  <div className="watch-links">
+                    {links.map(({ id, link, name }) => (
+                      <a
+                        key={id}
+                        href={link}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        Watch on {name} <span aria-hidden="true">↗</span>
+                      </a>
+                    ))}
+                  </div>
+                )}
                 <p className="hint">Liked by {winner.yesVoters.join(", ")}</p>
               </MovieCard>
             </div>

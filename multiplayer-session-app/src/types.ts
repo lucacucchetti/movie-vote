@@ -22,6 +22,7 @@ export interface MovieSummary {
   criticScore?: number | null;
   availability: Record<string, string[]>;
   collections: Record<string, Collection[]>;
+  offers?: Record<string, Record<string, { link?: string; expires?: number }>>;
   availableOn?: string[];
   imdbId?: string | null;
   tmdbId?: string | number | null;
