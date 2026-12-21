@@ -1,5 +1,10 @@
 import { describe, expect, it, vi, afterEach } from "vitest";
-import { parseCatalogue, selectMovies, shuffleDeck } from "./catalogue";
+import {
+  parseCatalogue,
+  selectMovies,
+  shuffleDeck,
+  watchLinks,
+} from "./catalogue";
 import { catalogue, options } from "../test/fixtures";
 afterEach(() => vi.useRealTimers());
 describe("regional catalogue", () => {
@@ -65,4 +70,35 @@ it("rejects malformed availability and region metadata before rendering", () => 
   expect(() =>
     parseCatalogue({ ...base, movies: [], regions: [null] }),
   ).toThrow();
+});
+
+it("keeps the room deck small and resolves links only for active selected subscriptions locally", () => {
+  const c = catalogue();
+  c.regions[0].providers = [
+    { id: "netflix", name: "Netflix" },
+    { id: "apple", name: "Apple TV" },
+  ];
+  const movie = c.movies[0];
+  movie.availability.GB = ["netflix", "apple"];
+  const selected = { ...options, providers: ["netflix"] };
+  const link = "https://www.netflix.com/title/123";
+  movie.offers = {
+    GB: {
+      netflix: { link },
+      apple: { link: "https://tv.apple.com/gb/movie/test/abc" },
+    },
+    AR: { netflix: { link: "https://www.netflix.com/title/456" } },
+  };
+  const [card] = selectMovies(c, selected);
+  expect(card.offers).toBeUndefined();
+  expect(card.availability).toEqual({ GB: ["netflix"] });
+  expect(watchLinks(c, selected, card.id)).toEqual([
+    { id: "netflix", name: "Netflix", link },
+  ]);
+  expect(watchLinks(c, selected, "unknown")).toEqual([]);
+  movie.offers.GB.netflix.link = "https://www.netflix.com.invalid/title/123";
+  expect(watchLinks(c, selected, card.id)).toEqual([]);
+  movie.offers.GB.netflix = { link, expires: 1 };
+  expect(watchLinks(c, selected, card.id)).toEqual([]);
+  expect(selectMovies(c, selected)).toHaveLength(0);
 });

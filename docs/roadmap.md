@@ -6,7 +6,8 @@ The initial target is friends choosing something included in the subscriptions a
 
 - A clearer create/join flow and responsive visual refresh.
 - Country and subscription selection, with popular and recent collections.
-- A broader, validated static catalog and a local weekly refresh script.
+- A broader, validated static catalog and a local refresh every other Monday.
+- Links to the winning film on the selected subscriptions.
 - Invitations by link and QR code; no signup.
 - One host-selected shared deck, connection readiness, late-join rejection, connection-bound votes, reliable results delivery and explicit disconnect messages.
 - Code checks and multiplayer regression tests in a public GitHub repository.
@@ -18,7 +19,7 @@ The initial target is friends choosing something included in the subscriptions a
 2. Test with a few real groups on separate phones/networks. Browser-tab tests cannot establish reliability across mobile networks, corporate firewalls, Safari or public TURN capacity.
 3. Use the weekly usage report: created rooms, joined guests, started/completed rounds, matches and connection failures. Review weekly for a month. A useful first target is ten independently completed movie nights; it is a product experiment, not evidence of a business.
 4. Share the free, no-signup tool with friends and a few relevant communities where self-promotion is allowed. Ask whether they found something they actually watched. No promotional messages have been sent.
-5. Prioritize fixes from that feedback. Candidate additions: Spanish copy, provider watch links, choosing a different movie after a match, and a simple way to report stale availability.
+5. Prioritize fixes from that feedback. Candidate additions: Spanish copy, choosing a different movie after a match, and a simple way to report stale availability.
 
 ## Defer until evidence supports them
 

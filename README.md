@@ -24,7 +24,11 @@ cd catalogue-builder
 node buildCatalogue.js --output ../multiplayer-session-app/public/catalogue.json
 ```
 
-The Watchmode builder checks plan coverage and remaining quota and considers up to 160 films. The alternative Movie of the Night adapter combines popular/recent discoveries for UK, Argentina and US, interleaves service rankings and caps each refresh at 60 requests and local usage at 600 requests per rolling 32 days. Set `CATALOGUE_PROVIDER=movieofthenight` and `STREAMING_AVAILABILITY_API_KEY` to use it. Each room has at most 50 films. Both builders validate the full catalog before replacing the output. Only supported base subscriptions are included, not rentals, purchases or extra channel subscriptions. The maintained deployment uses Movie of the Night for UK, Argentina and US availability. The older Watchmode adapter remains available for existing keys. The UI represents unavailable countries explicitly instead of substituting another country's catalog.
+The maintained site uses Movie of the Night. Set `CATALOGUE_PROVIDER=movieofthenight` and `STREAMING_AVAILABILITY_API_KEY` in the builder's local configuration. The builder discovers countries with at least one supported base subscription (Netflix, Prime Video, Disney+ or Apple TV). It excludes rentals, purchases and add-ons. UK, Argentina and US each get two pages per service for both popular and recent selections. Elsewhere, the builder gets one popular page per service and marks films from the current and previous calendar year as recent. All regions refresh together.
+
+Rooms share at most 50 films. The winning film links to the title pages of selected services where the provider supplied a recognized URL. Each browser resolves links from its own catalog. A missing link leaves the service name visible. Availability can change between updates, and streaming platforms may require sign-in.
+
+The older Watchmode adapter remains available for existing keys. It checks plan coverage and remaining quota and considers up to 160 films. Both builders validate the full catalog before replacing the output.
 
 ## Check and publish
 
@@ -50,7 +54,7 @@ A weekly local task can run:
 SITE_BUCKET=your-site-bucket DISTRIBUTION_ID=your-distribution bash scripts/refresh-local.sh
 ```
 
-This only publishes the catalog and skips if a successful refresh ran in the previous six days. It requires this computer and its scheduler to be available. Failed validation leaves the live catalog unchanged. Catalogs older than 30 days are rejected by the app; failed scheduled runs therefore need attention.
+The Monday task produces a usage report each week. The catalog script skips refreshes within 13 days of success, so it normally publishes every other Monday. The one-day margin allows for run time and clock changes. It requires this computer and its scheduler to be available. Failed validation leaves the live catalog unchanged. Catalogs older than 30 days are rejected by the app; failed scheduled runs therefore need attention.
 
 ## Privacy and usage
 

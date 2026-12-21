@@ -629,6 +629,27 @@ legend {
 .winner .movie-card__meta h3 {
   font-size: 1.6rem;
 }
+.watch-links {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.watch-links a {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-height: 44px;
+  padding: 10px 16px;
+  border-radius: 12px;
+  background: var(--green);
+  color: white;
+  font-size: 0.88rem;
+  font-weight: 650;
+  text-decoration: none;
+}
+.watch-links a:hover {
+  background: var(--ink);
+}
 .shortlist {
   border-top: 1px solid var(--line);
 }

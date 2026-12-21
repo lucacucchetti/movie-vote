@@ -2,7 +2,7 @@
 
 Movie Vote is a static S3 website behind CloudFront. PeerJS provides signaling; WebRTC carries room messages. There is no application server or room database.
 
-Publishing uses the AWS credentials already on the maintainer's machine. No GitHub publishing role or API-key secret is required. GitHub Actions only runs source checks and tests. A local weekly task runs `scripts/refresh-local.sh` using Node 22 and the ignored `catalogue-builder/.env`; the Mac and scheduler must be available. Failed refreshes leave the published catalog intact. A scheduled Lambda remains an option if unattended reliability becomes necessary.
+Publishing uses the AWS credentials already on the maintainer's machine. No GitHub publishing role or API-key secret is required. GitHub Actions only runs source checks and tests. A local weekly task runs `scripts/refresh-local.sh` (normally refreshing the catalog every second week) using Node 22 and the ignored `catalogue-builder/.env`; the Mac and scheduler must be available. Failed refreshes leave the published catalog intact. A scheduled Lambda remains an option if unattended reliability becomes necessary.
 
 ## Private activity reporting
 

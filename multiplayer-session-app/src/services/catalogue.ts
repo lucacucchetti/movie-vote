@@ -83,6 +83,21 @@ export async function loadCatalogue(): Promise<Catalogue> {
     );
   return parseCatalogue(await res.json());
 }
+function activeServices(
+  movie: MovieSummary,
+  options: RoomOptions,
+  now: number,
+) {
+  const country = options.region;
+  return (movie.availability[country] ?? []).filter((id) => {
+    const expires = movie.offers?.[country]?.[id]?.expires;
+    return (
+      options.providers.includes(id) &&
+      (expires == null || expires * 1000 > now)
+    );
+  });
+}
+
 export function selectMovies(
   catalogue: Catalogue,
   options: RoomOptions,
@@ -92,21 +107,56 @@ export function selectMovies(
   );
   if (!region || !options.providers.length) return [];
   const names = new Map(region.providers.map((p) => [p.id, p.name]));
-  return catalogue.movies
-    .filter(
-      (m) =>
-        m.collections[options.region]?.includes(options.collection) &&
-        m.availability[options.region]?.some((id) =>
-          options.providers.includes(id),
-        ),
+  const now = Date.now();
+  const deck: MovieSummary[] = [];
+  for (const movie of catalogue.movies) {
+    if (!movie.collections[options.region]?.includes(options.collection))
+      continue;
+    const services = activeServices(movie, options, now);
+    if (!services.length) continue;
+    // Only the room's selection travels over WebRTC. Links stay in the local catalog.
+    const { offers, availability, collections, ...details } = movie;
+    deck.push({
+      ...details,
+      availability: { [options.region]: services },
+      collections: { [options.region]: [options.collection] },
+      availableOn: services.map((id) => names.get(id) ?? id),
+    });
+    if (deck.length === 50) break;
+  }
+  return deck;
+}
+
+const titlePages: Record<string, RegExp> = {
+  netflix: /^https:\/\/www\.netflix\.com\/title\/\d+/,
+  prime: /^https:\/\/(app|www)\.primevideo\.com\/detail[/?]/,
+  disney: /^https:\/\/www\.disneyplus\.com\/(browse|movies|play)\//,
+  apple: /^https:\/\/tv\.apple\.com\/[a-z]{2}\/movie\//,
+};
+
+// A peer can send arbitrary movie fields. Resolve outbound links from our own feed.
+export function watchLinks(
+  catalogue: Catalogue | null,
+  options: RoomOptions | null,
+  movieId: string,
+) {
+  if (!catalogue || !options) return [];
+  const region = catalogue.regions.find(
+    (r) => r.enabled && r.code === options.region,
+  );
+  const movie = catalogue.movies.find((m) => m.id === movieId);
+  if (!region || !movie) return [];
+  const services = activeServices(movie, options, Date.now());
+  return region.providers.flatMap(({ id, name }) => {
+    const link = movie.offers?.[region.code]?.[id]?.link;
+    if (
+      !services.includes(id) ||
+      typeof link !== "string" ||
+      !titlePages[id]?.test(link)
     )
-    .slice(0, 50)
-    .map((m) => ({
-      ...m,
-      availableOn: m.availability[options.region]
-        .filter((id) => options.providers.includes(id))
-        .map((id) => names.get(id) ?? id),
-    }));
+      return [];
+    return [{ id, name, link }];
+  });
 }
 export function shuffleDeck(movies: MovieSummary[]): MovieSummary[] {
   const deck = [...movies];
