@@ -1,3 +1,4 @@
+import { trackOnce } from "../services/analytics";
 import { PropsWithChildren, useState } from "react";
 import { MovieSummary } from "../types";
 import {
@@ -53,7 +54,10 @@ function MovieCard({
             alt={movie.title}
             loading="lazy"
             referrerPolicy="no-referrer"
-            onError={() => setFailedPoster(posterUrl)}
+            onError={() => {
+              setFailedPoster(posterUrl);
+              trackOnce("poster-error");
+            }}
           />
         ) : (
           <div

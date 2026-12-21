@@ -13,6 +13,11 @@ import {
   track,
   usageEnabled,
   usageConfigured,
+  visitSource,
+  isTesting,
+  enableTestMode,
+  privacyRequested,
+  trackOnce,
 } from "./services/analytics";
 import { formatDuration } from "./utils/format";
 
@@ -33,6 +38,10 @@ export default function App() {
   useEffect(() => {
     if (s.phase !== "setup" && s.phase !== "ended") return;
     const readInvitation = () => {
+      if (new URLSearchParams(location.hash.slice(1)).get("test") === "1") {
+        enableTestMode();
+        setUsage(false);
+      }
       const code = cleanCode(
         new URLSearchParams(window.location.hash.slice(1)).get("join") ?? "",
       );
@@ -50,6 +59,7 @@ export default function App() {
     if (!visited.current) {
       visited.current = true;
       track("visit");
+      track(visitSource());
     }
   }, []);
   useEffect(() => {
@@ -60,7 +70,10 @@ export default function App() {
         if (active) setCatalogue(c);
       })
       .catch((e) => {
-        if (active) setCatalogueError(e.message);
+        if (active) {
+          setCatalogueError(e.message);
+          trackOnce("catalog-error");
+        }
       });
     return () => {
       active = false;
@@ -81,14 +94,21 @@ export default function App() {
       e.preventDefault();
       e.returnValue = "";
     };
+    const exit = (e: PageTransitionEvent) => {
+      if (!e.persisted) actions.recordExit();
+    };
+    window.addEventListener("pagehide", exit);
     window.addEventListener("beforeunload", warn);
-    return () => window.removeEventListener("beforeunload", warn);
+    return () => {
+      window.removeEventListener("pagehide", exit);
+      window.removeEventListener("beforeunload", warn);
+    };
   }, [s.phase]);
   const remaining = Math.max(
     0,
     Math.ceil(((s.sessionEndsAt ?? 0) - now) / 1000),
   );
-  const invite = `${window.location.origin}${window.location.pathname}#join=${s.sessionCode}`;
+  const invite = `${window.location.origin}${window.location.pathname}#join=${s.sessionCode}${isTesting() ? "&test=1" : ""}`;
   const vote = (choice: VoteChoice) => {
     const movie = s.catalogue[index];
     if (movie && actions.submitVote(movie, choice)) setIndex((i) => i + 1);
@@ -96,7 +116,11 @@ export default function App() {
   const reset = () => {
     actions.reset();
     setInitialCode("");
-    history.replaceState(null, "", window.location.pathname);
+    history.replaceState(
+      null,
+      "",
+      window.location.pathname + (isTesting() ? "#test=1" : ""),
+    );
     setCopyMessage("");
   };
   const copy = async () => {
@@ -122,8 +146,23 @@ export default function App() {
   };
   const winner = s.scoreboard.find((v) => v.yes > 0);
   const links = winner ? watchLinks(catalogue, s.options, winner.movie.id) : [];
+  useEffect(() => {
+    if (
+      winner &&
+      catalogue?.provider === "movieofthenight" &&
+      catalogue.version === s.catalogueVersion &&
+      !links.length
+    )
+      trackOnce("link-missing");
+  }, [winner, catalogue, s.catalogueVersion, links.length]);
   return (
     <main className="container">
+      {isTesting() && (
+        <div className="notice" role="status">
+          Test mode · Usage counts are off for this tab and its invitation
+          links. <a href="/">Exit test mode</a>
+        </div>
+      )}
       <nav className="topbar">
         <a className="brand" href="/" aria-label="Movie Vote home">
           <span className="brand-mark" aria-hidden="true">
@@ -378,6 +417,7 @@ export default function App() {
                       <a
                         key={id}
                         href={link}
+                        onClick={actions.watchOpened}
                         target="_blank"
                         rel="noopener noreferrer"
                       >
@@ -460,26 +500,29 @@ export default function App() {
           {usageConfigured ? (
             <>
               <p>
-                We count visits, rooms and completed rounds to improve Movie
-                Vote. Events contain no names, room codes, movie choices or
-                visitor IDs.
+                We count visits by broad source and device type, selected
+                country and services, room size, timing ranges, errors, matches
+                and watch clicks. Events contain no names, room codes, film
+                titles, full referral URLs or visitor IDs. After a match the
+                host can receive a click signal for up to two minutes to count
+                the round once. It omits the service and link.
               </p>
               <label className="usage-toggle">
                 <input
                   type="checkbox"
-                  checked={usage}
+                  checked={usage && !isTesting()}
                   onChange={(e) => {
                     setUsage(e.target.checked);
                     setUsageEnabled(e.target.checked);
                   }}
-                  disabled={navigator.doNotTrack === "1"}
+                  disabled={privacyRequested() || isTesting()}
                 />
                 Allow usage counts
               </label>
-              {navigator.doNotTrack === "1" && (
+              {privacyRequested() && (
                 <p>
-                  Usage counts are off because your browser requests Do Not
-                  Track.
+                  Usage counts are off because of your browser’s privacy
+                  preference.
                 </p>
               )}
             </>

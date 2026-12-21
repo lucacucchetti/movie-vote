@@ -78,13 +78,20 @@ const network = vi.hoisted(() => {
   return { Peer, peers };
 });
 vi.mock("peerjs", () => ({ default: network.Peer }));
-vi.mock("../analytics", () => ({ track: vi.fn() }));
+vi.mock("../analytics", () => ({
+  track: vi.fn(),
+  usageConfigured: true,
+  usageEnabled: () => true,
+  isTesting: () => false,
+}));
+import { track } from "../analytics";
 import { SessionManager } from "./SessionManager";
 const flush = async () => {
   for (let i = 0; i < 30; i++) await Promise.resolve();
 };
 let host: SessionManager, guest: SessionManager;
 beforeEach(() => {
+  vi.clearAllMocks();
   vi.useFakeTimers();
   host = new SessionManager();
   guest = new SessionManager();
@@ -214,4 +221,55 @@ describe("room protocol", () => {
     expect(guest.getState().phase).toBe("setup");
     expect(guest.getAlert()).toContain("host disconnected");
   });
+});
+
+it("counts one successful night even if guest and host both open the winner", async () => {
+  await room();
+  host.hostBeginSession();
+  await flush();
+  const movie = host.getState().catalogue[0];
+  host.submitVote(movie, "yes");
+  guest.submitVote(movie, "yes");
+  await flush();
+  host.hostEndSession();
+  await flush();
+  expect(track).not.toHaveBeenCalledWith("movie-night");
+  guest.watchOpened();
+  await flush();
+  expect(track).toHaveBeenCalledWith("movie-night");
+  host.watchOpened();
+  expect(
+    vi.mocked(track).mock.calls.filter(([e]) => e === "movie-night"),
+  ).toHaveLength(1);
+  expect(network.peers.size).toBe(0);
+});
+it("bounds the click window and keeps later clicks separate", async () => {
+  await room();
+  host.hostBeginSession();
+  await flush();
+  const movie = host.getState().catalogue[0];
+  host.submitVote(movie, "yes");
+  guest.submitVote(movie, "yes");
+  await flush();
+  host.hostEndSession();
+  await flush();
+  await vi.advanceTimersByTimeAsync(121000);
+  expect(network.peers.size).toBe(0);
+  host.watchOpened();
+  expect(track).toHaveBeenCalledWith("watch-click");
+  expect(track).not.toHaveBeenCalledWith("movie-night");
+});
+it("counts first readiness once and distinguishes host exits from completed rounds", async () => {
+  await room();
+  guest.reset();
+  await flush();
+  guest.guestJoin("Again", host.getState().sessionCode);
+  await flush();
+  host.hostBeginSession();
+  host.recordExit();
+  host.reset();
+  const events = vi.mocked(track).mock.calls.map(([e]) => e);
+  expect(events.filter((e) => e === "first-guest")).toHaveLength(1);
+  expect(events.filter((e) => e === "session-abandoned")).toHaveLength(1);
+  expect(events).not.toContain("session-completed");
 });

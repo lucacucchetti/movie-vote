@@ -33,4 +33,37 @@ class UsageTests(unittest.TestCase):
         result['source']={'filesRead':0,'latestDelivery':None}
         self.assertIn('does not establish zero human use', traffic.render(result))
 
+    def test_private_groups_and_test_window(self):
+        start=traffic.timestamp('2026-12-21T00:00:00Z')
+        history={}
+        rows=[self.row('/_events/country-GB'), self.row('/_events/country-private'),
+              self.row('/_events/watch-click',time='12:01:11'),
+              self.row('/_events/visit', **{'cs(User-Agent)':'Mobile/Private'}),
+              self.row('/_events/movie-night',date='2026-12-21')]
+        result=traffic.summarize(rows,start,start+dt.timedelta(days=1),{traffic.timestamp('2026-12-20T12:01:00Z')},history)
+        self.assertEqual(history['2026-12-20']['country-GB'],1)
+        self.assertNotIn('watch-click',history['2026-12-20'])
+        self.assertEqual(result['eventsExcludingObviousBots']['movie-night'],1)
+        self.assertNotIn('private',str(history).lower())
+        self.assertNotIn('private',str(result).lower())
+
+    def test_report_labels_and_billable_request_estimate(self):
+        result = self.report([self.row('/_events/movie-night'), self.row('/_events/visit', **{'cs(User-Agent)':'bot'})])
+        result['source'] = {'filesRead': 1}
+        self.assertEqual(result['routes']['markers'], 2)
+        self.assertIn('| Successful movie nights | 1 |', traffic.render(result))
+        self.assertIn('| Page loads | 0 |', traffic.render(result))
+
+    def test_history_is_idempotent_and_corrects_delayed_delivery(self):
+        from usage_dashboard import save_dashboard, load
+        import tempfile
+        with tempfile.TemporaryDirectory() as folder:
+            root=pathlib.Path(folder)
+            result=self.report([self.row()])
+            result['source']={'filesRead':1}
+            for count in [1,1,2]:
+                save_dashboard(root/'report.json',result,{'2026-12-20':{'visit':count}},traffic.GROUPS,root,{})
+                days=load(root/'usage-history/daily.json',{})
+                self.assertEqual(days['2026-12-20']['visit'],count)
+
 if __name__=='__main__': unittest.main()

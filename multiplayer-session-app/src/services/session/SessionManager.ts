@@ -15,8 +15,16 @@ import {
   selectMovies,
   shuffleDeck,
 } from "../catalogue";
-import { track } from "../analytics";
+import {
+  track,
+  usageEnabled,
+  usageConfigured,
+  isTesting,
+  enableTestMode,
+} from "../analytics";
 
+const timeBand = (ms: number) =>
+  ms < 30000 ? "under30" : ms < 90000 ? "under90" : "longer";
 const PROTOCOL = 2;
 const PREFIX = "movie-vote-v2-";
 const MAX_PLAYERS = 12;
@@ -84,6 +92,11 @@ export class SessionManager {
   private timer: ReturnType<typeof setTimeout> | null = null;
   private connectTimer: ReturnType<typeof setTimeout> | null = null;
   private teardownTimer: ReturnType<typeof setTimeout> | null = null;
+  private openedAt = 0;
+  private guestReady = false;
+  private exitRecorded = false;
+  private clickCounted = false;
+  private playedBefore = false;
   private pendingResults = new Set<string>();
 
   subscribe(listener: (event: SessionEvent) => void) {
@@ -201,7 +214,11 @@ export class SessionManager {
         catalogueVersion: catalogue.version,
         catalogueProvider: catalogue.provider ?? "watchmode",
       });
+      this.openedAt = Date.now();
       track("room-created");
+      track("country-" + options.region);
+      for (const service of new Set(options.providers))
+        track("service-" + service);
     });
     peer.on("connection", (conn) => {
       if (this.peer !== peer) {
@@ -232,6 +249,11 @@ export class SessionManager {
         if (this.connections.get(conn.peer) !== conn) return;
         this.connections.delete(conn.peer);
         if (this.state.phase === "ended") return;
+        if (
+          this.state.phase === "active" &&
+          this.state.participants.some((p) => p.id === conn.peer)
+        )
+          track("guest-disconnected");
         // Freeze the active roster, so someone leaving cannot turn a partial vote into a unanimous match.
         const participants =
           this.state.phase === "lobby"
@@ -250,6 +272,7 @@ export class SessionManager {
     const code = cleanCode(rawCode);
     if (this.peer || this.state.busy || !cleanName(name) || !code) return;
     this.reset();
+    track("join-attempt");
     this.update({ busy: true, sessionCode: code });
     this.setAlert("Joining the room…");
     const peer = new Peer({ secure: true, debug: 0 });
@@ -268,8 +291,9 @@ export class SessionManager {
         if (this.hostConnection === conn) this.guestMessage(payload);
       });
       conn.on("close", () => {
-        if (this.hostConnection === conn && this.state.phase !== "ended")
-          this.fail("The host disconnected. Ask them to create a new room.");
+        if (this.hostConnection !== conn) return;
+        if (this.state.phase === "ended") this.closePeers();
+        else this.fail("The host disconnected. Ask them to create a new room.");
       });
       conn.on("error", () => {
         if (this.hostConnection === conn)
@@ -299,6 +323,7 @@ export class SessionManager {
       });
       this.send(conn, {
         type: "config",
+        testing: isTesting(),
         catalogue: this.state.catalogue,
         catalogueVersion: this.state.catalogueVersion,
         catalogueProvider: this.state.catalogueProvider,
@@ -311,6 +336,11 @@ export class SessionManager {
     }
     if (!this.state.participants.some((p) => p.id === conn.peer)) return;
     if (m.type === "ready" && this.state.phase === "lobby") {
+      if (!this.guestReady) {
+        this.guestReady = true;
+        track("first-guest");
+        track("join-" + timeBand(Date.now() - this.openedAt));
+      }
       this.update({
         participants: this.state.participants.map((p) =>
           p.id === conn.peer ? { ...p, ready: true } : p,
@@ -327,9 +357,17 @@ export class SessionManager {
       this.recordVote(conn.peer, m.movieId, m.choice);
       return;
     }
+    if (m.type === "watch-opened" && this.state.phase === "ended") {
+      this.countMovieNight();
+      return;
+    }
     if (m.type === "results-received" && this.state.phase === "ended") {
       this.pendingResults.delete(conn.peer);
-      if (!this.pendingResults.size) this.closePeers();
+      if (
+        !this.pendingResults.size &&
+        (!this.awaitingClick() || this.clickCounted)
+      )
+        this.closePeers();
     }
   }
 
@@ -364,6 +402,7 @@ export class SessionManager {
         );
         return;
       }
+      if (m.testing === true) enableTestMode();
       this.connected();
       this.setAlert(null);
       this.update({
@@ -441,7 +480,10 @@ export class SessionManager {
       });
       if (this.hostConnection)
         this.send(this.hostConnection, { type: "results-received" });
-      this.teardownTimer = setTimeout(() => this.closePeers(), 5000);
+      this.teardownTimer = setTimeout(
+        () => this.closePeers(),
+        this.awaitingClick() ? 120000 : 5000,
+      );
     }
   }
 
@@ -467,6 +509,9 @@ export class SessionManager {
     this.broadcast({ type: "start", remainingMs: ms });
     this.timer = setTimeout(this.hostEndSession, ms);
     track("session-started");
+    if (this.playedBefore) track("replay-started");
+    const n = this.state.participants.length;
+    track(n === 2 ? "size-pair" : n <= 4 ? "size-small" : "size-large");
   };
   submitVote = (movie: MovieSummary, choice: VoteChoice): boolean => {
     if (
@@ -545,10 +590,54 @@ export class SessionManager {
     });
     this.broadcast({ type: "end", scoreboard });
     track("session-completed");
-    if (scoreboard.some((s) => s.unanimous)) track("match-found");
-    this.teardownTimer = setTimeout(() => this.closePeers(), 5000);
+    this.playedBefore = true;
+    if (scoreboard.some((s) => s.unanimous)) {
+      track("match-found");
+      track("match-" + timeBand(Date.now() - this.state.sessionStartedAt!));
+    }
+    this.teardownTimer = setTimeout(
+      () => this.closePeers(),
+      this.awaitingClick() ? 120000 : 5000,
+    );
+  };
+  // Only the host can count the round. Never send the movie, service or URL.
+  private awaitingClick() {
+    const winner = this.state.scoreboard[0];
+    return (
+      usageConfigured && usageEnabled() && winner?.unanimous && winner.yes >= 2
+    );
+  }
+  private countMovieNight() {
+    if (
+      this.clickCounted ||
+      !this.awaitingClick() ||
+      Date.now() - this.state.sessionEndedAt! >= 120000
+    )
+      return;
+    this.clickCounted = true;
+    track("movie-night");
+    if (!this.pendingResults.size) this.closePeers();
+  }
+  watchOpened = () => {
+    if (this.state.phase !== "ended" || !usageEnabled()) return;
+    track("watch-click");
+    if (!this.awaitingClick()) return;
+    if (this.state.role === "host") this.countMovieNight();
+    else if (this.hostConnection?.open)
+      this.send(this.hostConnection, { type: "watch-opened" });
+  };
+  recordExit = () => {
+    if (this.exitRecorded || this.state.role !== "host") return;
+    if (this.state.phase === "active") track("session-abandoned");
+    else if (this.state.phase === "lobby")
+      track(this.guestReady ? "lobby-group-exit" : "lobby-solo-exit");
+    this.exitRecorded = true;
   };
   reset = (message?: string) => {
+    this.recordExit();
+    this.exitRecorded = false;
+    this.guestReady = false;
+    this.clickCounted = false;
     this.closePeers();
     this.votes.clear();
     this.pendingResults.clear();
